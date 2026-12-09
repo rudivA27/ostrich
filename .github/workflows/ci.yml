@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    name: Build and unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -c Release
+      - run: dotnet test tests/Ostrich.Core.Tests -c Release --no-build
+
+  database-windows:
+    name: TimescaleDB on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # GitHub's Windows runners ship PostgreSQL 17 (PGROOT, PGPASSWORD=root).
+      - name: Install TimescaleDB and apply migrations
+        shell: pwsh
+        run: |
+          ./scripts/windows/Install-OstrichDevServer.ps1 -PgRoot $env:PGROOT `
+            -SuperuserPassword (ConvertTo-SecureString $env:PGPASSWORD -AsPlainText -Force)
+      - name: Database tests
+        shell: pwsh
+        run: |
+          $env:OSTRICH_TEST_SERVER = "Host=localhost;Username=postgres;Password=$env:PGPASSWORD"
+          dotnet test tests/Ostrich.Db.Tests -c Release
+      - name: Load test smoke run (2 minutes, 40,000 tags)
+        shell: pwsh
+        run: |
+          ./scripts/windows/Start-OstrichLoadTest.ps1 -Duration 2m -OutDir loadtest-results `
+            -Password (ConvertTo-SecureString $env:PGPASSWORD -AsPlainText -Force)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loadtest-${{ matrix.os }}
+          path: |
+            loadtest-results/*.csv
+            loadtest-results/*.json
+
+  database-linux:
+    name: TimescaleDB on Linux + Python client
+    runs-on: ubuntu-latest
+    services:
+      timescaledb:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_PASSWORD: dev
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      OSTRICH_TEST_SERVER: Host=localhost;Username=postgres;Password=dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: dotnet test tests/Ostrich.Db.Tests -c Release
+      - name: Python client tests
+        env:
+          OSTRICH_TEST_DB: host=localhost user=postgres password=dev dbname=ostrich_py
+        run: |
+          dotnet run --project src/Ostrich.Migrator -c Release -- --create-database \
+            --connection "Host=localhost;Username=postgres;Password=dev;Database=ostrich_py"
+          pip install -e "clients/python[test]"
+          pytest clients/python -q

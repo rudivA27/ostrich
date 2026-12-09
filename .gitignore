@@ -1,0 +1,12 @@
+bin/
+obj/
+*.user
+.vs/
+.vscode/
+.idea/
+TestResults/
+loadtest-results/
+__pycache__/
+*.egg-info/
+.venv/
+*.pyc

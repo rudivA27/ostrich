@@ -1,0 +1,18 @@
+# Optional Linux/macOS developer stack. Production sites run natively on
+# Windows (see scripts/windows); this is only for convenience while coding.
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_PASSWORD: dev
+    ports: ["5432:5432"]
+    volumes: ["ostrich-pg:/var/lib/postgresql/data"]
+
+  # Microsoft's OPC PLC simulator: an OPC UA server with changing test nodes.
+  opc-plc:
+    image: mcr.microsoft.com/iotedge/opc-plc:latest
+    command: ["--pn=50000", "--autoaccept", "--sph", "--sn=100", "--sr=1", "--st=double", "--fn=100", "--fr=1", "--ft=double"]
+    ports: ["50000:50000"]
+
+volumes:
+  ostrich-pg:
