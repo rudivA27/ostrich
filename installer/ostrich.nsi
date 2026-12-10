@@ -95,7 +95,7 @@ Section "Ostrich Server (database + configuration web interface)" SecServer
   Pop $0
   System::Call 'Kernel32::SetEnvironmentVariable(t "OSTRICH_PG_PASSWORD", p 0)i'
   ${If} $0 != "0"
-    MessageBox MB_ICONSTOP|MB_OK /SD IDOK "Ostrich Server setup failed (code $0).$\r$\n$\r$\nSee the details above and the log in $COMMONPROGRAMDATA\Ostrich\logs. You can run this installer again after fixing the problem."
+    MessageBox MB_ICONSTOP|MB_OK "Ostrich Server setup failed (code $0).$\r$\n$\r$\nSee the details above and the log in $COMMONPROGRAMDATA\Ostrich\logs. You can run this installer again after fixing the problem." /SD IDOK
     Abort
   ${EndIf}
 
@@ -113,7 +113,7 @@ Section "Ostrich Collector (on SCADA / OPC UA servers)" SecCollector
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\Setup-OstrichCollector.ps1" -InstallDir "$INSTDIR"'
   Pop $0
   ${If} $0 != "0"
-    MessageBox MB_ICONSTOP|MB_OK /SD IDOK "Ostrich Collector setup failed (code $0). See $COMMONPROGRAMDATA\Ostrich\logs."
+    MessageBox MB_ICONSTOP|MB_OK "Ostrich Collector setup failed (code $0). See $COMMONPROGRAMDATA\Ostrich\logs." /SD IDOK
     Abort
   ${EndIf}
 SectionEnd
@@ -313,5 +313,5 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\Ostrich"
   DeleteRegKey HKLM "${UNINSTKEY}"
   DeleteRegKey HKLM "Software\Ostrich"
-  MessageBox MB_ICONINFORMATION|MB_OK /SD IDOK "Ostrich was removed. The database (with all history) and PostgreSQL were kept, as was $COMMONPROGRAMDATA\Ostrich. Remove them separately if you really want to."
+  MessageBox MB_ICONINFORMATION|MB_OK "Ostrich was removed. The database (with all history) and PostgreSQL were kept, as was $COMMONPROGRAMDATA\Ostrich. Remove them separately if you really want to." /SD IDOK
 SectionEnd
