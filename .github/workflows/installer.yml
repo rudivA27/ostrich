@@ -96,6 +96,62 @@ jobs:
           }
           Sql "SELECT t.name, count(*), max(v.ts) FROM ostrich.tag_value v JOIN ostrich.tag t USING (tag_id) GROUP BY 1"
           Stop-Process $sim -ErrorAction SilentlyContinue
+      - name: Rollups, reports and backups
+        shell: pwsh
+        run: |
+          $psql = Join-Path $env:PGROOT 'bin\psql.exe'
+          function Sql([string] $q) { & $psql -h localhost -U postgres -d ostrich -X -q -t -A -v ON_ERROR_STOP=1 -c $q }
+          function Dump-Logs { Get-EventLog Application -Newest 200 | Where-Object Source -match 'ostrich|\.NET Runtime' | Select-Object -First 30 | Format-List TimeGenerated, Source, EntryType, Message }
+          Get-Service OstrichBackup | Format-Table Name, Status, StartType
+          if ((Get-Service OstrichBackup).Status -ne 'Running') { throw 'Ostrich Backup is not running' }
+          Sql "SHOW archive_mode"; Sql "SHOW archive_command"
+          # Rollup job: the hourly level must have caught up to the last whole hour.
+          $deadline = (Get-Date).AddSeconds(180)
+          while ((Sql "SELECT done_until >= date_trunc('hour', now()) - interval '1 hour' FROM ostrich.rollup_state WHERE level='1h'") -ne 't') {
+            if ((Get-Date) -gt $deadline) { Sql "SELECT * FROM ostrich.rollup_state"; throw 'Hourly rollups did not catch up' }
+            Start-Sleep 5
+          }
+          Sql "SELECT * FROM ostrich.rollup_state"
+          Sql "SELECT * FROM ostrich.snapshot(ARRAY['L1.Flow'])"
+          Sql "SELECT * FROM ostrich.aggregate(ARRAY['L1.Flow'], now() - interval '10 minutes', now(), interval '5 minutes')"
+          # Backup to a second disk: full backup, verified, and WAL archived.
+          New-Item -ItemType Directory -Force D:\OstrichBackup | Out-Null
+          Sql "UPDATE ostrich.instance_setting SET value = to_jsonb('D:\OstrichBackup'::text) WHERE key='backup.target'"
+          Sql "UPDATE ostrich.instance_setting SET value = 'true' WHERE key='backup.enabled'"
+          Sql "INSERT INTO ostrich.backup_request (kind, requested_by) VALUES ('full', 'ci')"
+          $deadline = (Get-Date).AddSeconds(300)
+          while ($true) {
+            $s = Sql "SELECT status FROM ostrich.backup_run WHERE kind='full' ORDER BY run_id DESC LIMIT 1"
+            if ($s -eq 'ok') { break }
+            if ($s -eq 'failed' -or (Get-Date) -gt $deadline) {
+              Sql "SELECT * FROM ostrich.backup_run"; Sql "SELECT * FROM ostrich.backup_state"
+              Dump-Logs
+              throw "Full backup did not finish ($s)"
+            }
+            Start-Sleep 5
+          }
+          Sql "SELECT kind, status, label, bytes, verified, message FROM ostrich.backup_run"
+          Sql "SELECT pg_switch_wal()"
+          $deadline = (Get-Date).AddSeconds(120)
+          while (-not (Get-ChildItem D:\OstrichBackup\wal -Filter *.gz -ErrorAction SilentlyContinue)) {
+            if ((Get-Date) -gt $deadline) { Sql "SELECT * FROM pg_stat_archiver"; Sql "SELECT * FROM ostrich.backup_state"; throw 'No WAL shipped' }
+            Start-Sleep 5
+          }
+          Sql "SELECT archived_count, failed_count, last_failed_wal FROM pg_stat_archiver"
+          if ((Sql "SELECT failed_count FROM pg_stat_archiver") -ne '0') { throw 'WAL archiving failures' }
+          Sql "INSERT INTO ostrich.backup_request (kind, requested_by) VALUES ('test_restore', 'ci')"
+          $deadline = (Get-Date).AddSeconds(300)
+          while ($true) {
+            $s = Sql "SELECT status FROM ostrich.backup_run WHERE kind='test_restore' ORDER BY run_id DESC LIMIT 1"
+            if ($s -eq 'ok') { break }
+            if ($s -eq 'failed' -or (Get-Date) -gt $deadline) {
+              Sql "SELECT kind, status, message FROM ostrich.backup_run"
+              Dump-Logs
+              throw "Test restore did not succeed ($s)"
+            }
+            Start-Sleep 5
+          }
+          Sql "SELECT kind, status, message FROM ostrich.backup_run WHERE kind='test_restore'"
       - name: Run the installer again (upgrade path)
         shell: pwsh
         run: |
@@ -109,6 +165,7 @@ jobs:
           $p = Start-Process "$env:ProgramFiles\Ostrich\Uninstall.exe" -Wait -PassThru -ArgumentList '/S'
           Start-Sleep -Seconds 5
           if (Get-Service OstrichServer -ErrorAction SilentlyContinue) { throw 'Service still present after uninstall' }
+          if (Get-Service OstrichBackup -ErrorAction SilentlyContinue) { throw 'Backup service still present after uninstall' }
 
   release:
     name: Publish GitHub release

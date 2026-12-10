@@ -21,8 +21,9 @@ publish() {
 publish src/Ostrich.Server server
 publish src/Ostrich.Collector collector
 publish src/Ostrich.Migrator migrator
+publish src/Ostrich.Backup backup
 publish tools/Ostrich.OpcUaSim opcua-sim
-rm -f "$STAGE"/server/appsettings.Development.json "$STAGE"/collector/appsettings.Development.json
+rm -f "$STAGE"/server/appsettings.Development.json "$STAGE"/collector/appsettings.Development.json "$STAGE"/backup/appsettings.Development.json
 
 TS_ZIP="$OUT/timescaledb-$TIMESCALE_VERSION-pg17-windows-amd64.zip"
 if [ ! -s "$TS_ZIP" ]; then

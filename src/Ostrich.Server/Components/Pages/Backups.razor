@@ -1,0 +1,143 @@
+@page "/backups"
+@attribute [Authorize(Roles = Roles.Administrator)]
+@inherits OstrichPage
+@implements IDisposable
+@using Ostrich.Server.Reporting
+@inject BackupRepository BackupRepo
+
+<PageTitle>Backups · Ostrich</PageTitle>
+<h1>Backups</h1>
+<p class="muted">The Ostrich Backup service copies the database to an external drive or network share: a full backup once a week,
+    an incremental backup every other day, and the write-ahead log continuously, so the database can be restored to any moment
+    in between. Every backup is verified, and once a month the newest one is restored into a temporary database to prove it works.
+    Collectors keep buffering while the server is down, so no values are lost during a restore.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+@if (state is not null)
+{
+    var alive = state.HeartbeatAt is { } hb && DateTime.UtcNow - hb < TimeSpan.FromMinutes(5);
+    var lastOk = runs.FirstOrDefault(r => r.Kind is "full" or "incremental" && r.Status == "ok");
+    var lastTest = runs.FirstOrDefault(r => r.Kind == "test_restore");
+    <div class="cards">
+        <div class="card @(alive ? "good" : "bad")">
+            <h3>Backup service</h3>
+            <div class="big">@(alive ? "Running" : "Not running")</div>
+            <div class="muted small">@(state.ServiceVersion is null ? "never reported" : $"v{state.ServiceVersion} on {state.Host}, seen {Ago(state.HeartbeatAt)}")</div>
+        </div>
+        <div class="card @(state.TargetOk == false ? "bad" : state.TargetOk == true ? "good" : "warn")">
+            <h3>Backup folder</h3>
+            <div class="big">@(state.TargetOk == true ? "OK" : state.TargetOk == false ? "Problem" : "Not set")</div>
+            <div class="muted small">@state.TargetMessage@(state.TargetFreeBytes is { } f ? $" · {Size(f)} free of {Size(state.TargetTotalBytes ?? 0)}" : "")</div>
+        </div>
+        <div class="card @(lastOk is null ? "warn" : DateTime.UtcNow - lastOk.StartedAt > TimeSpan.FromHours(26) ? "bad" : "good")">
+            <h3>Last good backup</h3>
+            <div class="big">@(lastOk is null ? "None yet" : lastOk.StartedAt.ToLocalTime().ToString("ddd d MMM HH:mm"))</div>
+            <div class="muted small">@(lastOk is null ? "" : $"{lastOk.Kind}, {Size(lastOk.Bytes ?? 0)}")</div>
+        </div>
+        <div class="card @(state.WalChainBrokenAt is not null || state.WalSpoolBytes > 1L << 30 ? "warn" : "good")">
+            <h3>Write-ahead log</h3>
+            <div class="big">@(state.WalShippedAt is { } w ? "Copied " + Ago(w) : "Nothing copied yet")</div>
+            <div class="muted small">@state.WalSpoolFiles file(s) waiting (@Size(state.WalSpoolBytes ?? 0))@(state.ArchiverFailed > 0 ? $" · PostgreSQL archive errors: {state.ArchiverFailed}" : "")</div>
+        </div>
+        <div class="card @(lastTest is { Status: "failed" } ? "bad" : lastTest is null ? "warn" : "good")">
+            <h3>Last test restore</h3>
+            <div class="big">@(lastTest is null ? "Not yet" : lastTest.StartedAt.ToLocalTime().ToString("d MMM yyyy"))</div>
+            <div class="muted small">@lastTest?.Message</div>
+        </div>
+    </div>
+}
+
+<div class="buttons">
+    <button disabled="@(Busy || !settings.Enabled)" @onclick='() => Request("full")'>Full backup now</button>
+    <button disabled="@(Busy || !settings.Enabled)" @onclick='() => Request("incremental")'>Incremental backup now</button>
+    <button disabled="@(Busy || !settings.Enabled)" @onclick='() => Request("test_restore")'>Test restore now</button>
+    @if (pending > 0) { <span class="muted">@pending request(s) waiting for the backup service…</span> }
+</div>
+
+<h2>Settings</h2>
+<div class="form-grid">
+    <label class="check"><input type="checkbox" @bind="settings.Enabled" /> Take scheduled backups</label>
+    <span></span>
+    <label>Backup folder <input @bind="settings.Target" placeholder="E:\OstrichBackup or \\nas\backup\ostrich" class="mono" /></label>
+    <span class="hint">An external USB drive or a network share. Not drive C:. Encrypt it with BitLocker; rotate two drives and keep one off-site.</span>
+    <label>Network share user (optional) <input @bind="settings.ShareUser" placeholder="NAS\ostrich-backup" /></label>
+    <label>Network share password @(settings.HasSharePassword ? "(stored; type to replace)" : "") <input type="password" @bind="sharePassword" autocomplete="new-password" /></label>
+    <label>Daily backup at (local time) <input type="time" @bind="settings.Time" /></label>
+    <label>Full backup on
+        <select @bind="settings.FullDay">@foreach (var d in Enum.GetNames<DayOfWeek>()) { <option value="@d">@d</option> }</select>
+    </label>
+    <label>Keep full backups for (weeks) <input type="number" min="1" max="520" @bind="settings.KeepWeeks" /></label>
+    <label>WAL kept on the server while the folder is unreachable (GB) <input type="number" min="1" @bind="settings.SpoolLimitGb" /></label>
+    <label class="check"><input type="checkbox" @bind="settings.TestRestore" /> Monthly test restore (needs free disk on the server about the size of the database)</label>
+</div>
+<div class="form-actions left"><button class="primary" disabled="@Busy" @onclick="Save">Save backup settings</button></div>
+
+<h2>History</h2>
+<table class="grid">
+    <thead><tr><th>Started</th><th>What</th><th>Result</th><th>Backup</th><th class="num">Size</th><th>Took</th><th>Details</th></tr></thead>
+    <tbody>
+        @foreach (var r in runs)
+        {
+            <tr>
+                <td class="mono">@r.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                <td>@r.Kind.Replace('_', ' ')@(r.RequestedBy is null ? "" : $" (by {r.RequestedBy})")</td>
+                <td><span class="pill @(r.Status == "ok" ? "good" : r.Status == "failed" ? "warn" : "")">@r.Status</span></td>
+                <td class="mono">@r.Label</td>
+                <td class="num">@(r.Bytes is { } b ? Size(b) : "")</td>
+                <td>@(r.FinishedAt is { } f ? (f - r.StartedAt).ToString(@"hh\:mm\:ss") : "")</td>
+                <td class="small">@r.Message</td>
+            </tr>
+        }
+        @if (runs.Count == 0) { <tr><td colspan="7" class="empty">No backups yet.</td></tr> }
+    </tbody>
+</table>
+<p class="hint">To restore: see "Backup and restore" in the Ostrich documentation (<code>ostrich-backup restore</code> rebuilds the database to any moment covered by the kept backups).</p>
+
+@code {
+    private BackupSettingsModel settings = new();
+    private BackupStateRow? state;
+    private List<BackupRunRow> runs = [];
+    private int pending;
+    private string sharePassword = "";
+    private Timer? timer;
+
+    protected override async Task LoadAsync()
+    {
+        settings = await BackupRepo.GetSettingsAsync();
+        await Refresh();
+        timer ??= new Timer(_ => InvokeAsync(async () => { await Refresh(); StateHasChanged(); }), null, 10_000, 10_000);
+    }
+
+    private async Task Refresh()
+    {
+        state = await BackupRepo.GetStateAsync();
+        runs = await BackupRepo.GetRunsAsync();
+        pending = await BackupRepo.PendingRequestsAsync();
+    }
+
+    private Task Save() => RunAsync(async () =>
+    {
+        await BackupRepo.SaveSettingsAsync(Actor, settings, sharePassword.Length > 0 ? sharePassword : null);
+        sharePassword = "";
+    }, "Backup settings saved. The backup service picks them up within a minute.");
+
+    private Task Request(string kind) => RunAsync(() => BackupRepo.RequestAsync(Actor, kind),
+        kind == "test_restore" ? "Test restore requested." : $"{(kind == "full" ? "Full" : "Incremental")} backup requested.");
+
+    private static string Ago(DateTime? t)
+    {
+        if (t is null) return "never";
+        var d = DateTime.UtcNow - t.Value;
+        return d.TotalSeconds < 90 ? "just now" : d.TotalMinutes < 90 ? $"{d.TotalMinutes:0} min ago" : d.TotalHours < 48 ? $"{d.TotalHours:0} h ago" : $"{d.TotalDays:0} days ago";
+    }
+
+    private static string Size(long bytes) => bytes switch
+    {
+        >= 1L << 40 => $"{bytes / (double)(1L << 40):N2} TB",
+        >= 1L << 30 => $"{bytes / (double)(1L << 30):N1} GB",
+        >= 1L << 20 => $"{bytes / (double)(1L << 20):N0} MB",
+        _ => $"{bytes / 1024.0:N0} KB",
+    };
+
+    public void Dispose() => timer?.Dispose();
+}

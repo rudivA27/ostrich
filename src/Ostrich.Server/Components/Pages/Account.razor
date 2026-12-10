@@ -3,6 +3,7 @@
 @inherits OstrichPage
 @inject UserStore Users
 @inject NavigationManager Nav
+@inject SqlLoginStore SqlLogins
 
 <PageTitle>My account · Ostrich</PageTitle>
 <h1>My account</h1>
@@ -20,8 +21,68 @@
 </div>
 <div class="form-actions left"><button class="primary" @onclick="Change" disabled="@Busy">Change password</button></div>
 
+@if (User.IsInRole(Roles.Analyst) && User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value is { } uid && !uid.StartsWith("api:"))
+{
+    <h2>SQL, Python and Power BI access</h2>
+    <p class="muted">A personal, read-only database login for analysis tools. It has its own password, so the web password is never stored in scripts.</p>
+    @if (sql is not null)
+    {
+        <dl class="facts">
+            <dt>Server</dt><dd class="mono">@sql.Host, port @sql.Port</dd>
+            <dt>Database</dt><dd class="mono">@sql.Database</dd>
+            <dt>Login</dt><dd class="mono">@(sql.Login ?? "not created yet") @if (sql.Login is not null && !sql.CanLogin) { <span class="pill warn">turned off</span> }</dd>
+        </dl>
+        @if (sql.Login is not null && sql.CanLogin)
+        {
+            <p class="muted">Python: <code class="mono">ostrich.connect("host=@sql.Host port=@sql.Port dbname=@sql.Database user=@sql.Login password=...")</code>. Power BI and Excel: PostgreSQL database, server <code>@sql.Host:@sql.Port</code>, views <code>v_report_1d</code>, <code>v_report_1h</code>, <code>v_value</code>.</p>
+        }
+        <StatusBar Error="@sqlError" Message="@sqlMessage" />
+        <div class="form-grid narrow">
+            <label>@(sql.Login is null ? "Choose a database password" : "New database password") (at least @UserStore.MinPasswordLength characters) <input type="password" @bind="sqlPassword" autocomplete="new-password" /></label>
+        </div>
+        <div class="form-actions left">
+            <button class="primary" @onclick="SetSql" disabled="@Busy">@(sql.Login is null ? "Create my SQL login" : "Set password and turn on")</button>
+            @if (sql.Login is not null && sql.CanLogin) { <button @onclick="DisableSql" disabled="@Busy">Turn off</button> }
+        </div>
+    }
+}
+
 @code {
     private string current = "", next = "", repeat = "";
+    private SqlLoginStore.Info? sql;
+    private string sqlPassword = "";
+    private string? sqlError, sqlMessage;
+
+    protected override async Task LoadAsync()
+    {
+        if (User.IsInRole(Roles.Analyst) && int.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id))
+            sql = await SqlLogins.GetAsync(id);
+    }
+
+    private async Task SetSql()
+    {
+        sqlError = sqlMessage = null;
+        try
+        {
+            var login = await SqlLogins.SetPasswordAsync(Actor, User.UserId(), sqlPassword);
+            sqlPassword = "";
+            sqlMessage = $"SQL login '{login}' is ready.";
+            await LoadAsync();
+        }
+        catch (Exception ex) { sqlError = DbErrors.Describe(ex); }
+    }
+
+    private async Task DisableSql()
+    {
+        sqlError = sqlMessage = null;
+        try
+        {
+            await SqlLogins.DisableAsync(Actor, User.UserId());
+            sqlMessage = "Your SQL login is turned off.";
+            await LoadAsync();
+        }
+        catch (Exception ex) { sqlError = DbErrors.Describe(ex); }
+    }
 
     private async Task Change()
     {

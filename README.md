@@ -9,7 +9,9 @@ Architecture and plan: [Ostrich historian: architecture and implementation plan]
 
 ## Status
 
-Phase 0 (foundations). See [docs/phase-0.md](docs/phase-0.md).
+Phase 2 (rollups, reports, API and backups). See [docs/phase-2.md](docs/phase-2.md),
+[docs/backup-and-restore.md](docs/backup-and-restore.md), [docs/phase-1.md](docs/phase-1.md) and
+[docs/phase-0.md](docs/phase-0.md).
 
 ## Layout
 
@@ -18,8 +20,9 @@ Phase 0 (foundations). See [docs/phase-0.md](docs/phase-0.md).
 | `db/migrations/` | Numbered SQL migrations: schema, raw-data protection, compression, roles |
 | `src/Ostrich.Migrator` | `ostrich-migrate`: applies the migrations |
 | `src/Ostrich.Core` | Shared types (tag values, OPC UA status codes) |
-| `src/Ostrich.Collector` | Collector Windows service (host only in phase 0) |
-| `src/Ostrich.Server` | Server Windows service: configuration web interface (users and roles, collectors, OPC UA sources, tags, deadbands, settings, audit log) |
+| `src/Ostrich.Collector` | Collector Windows service: OPC UA client, filtering, store-and-forward |
+| `src/Ostrich.Server` | Server Windows service: configuration web interface (users and roles, collectors, OPC UA sources, tags, deadbands, settings, audit log), collector API, rollup job, reports, corrections, REST API `/api/v1` |
+| `src/Ostrich.Backup` | `ostrich-backup`: backup Windows service and WAL archive/restore commands |
 | `tools/Ostrich.LoadGen` | `ostrich-loadgen`: 40,000-tag load generator and database benchmark |
 | `clients/python` | `ostrich-py` Python client |
 | `installer/` | Windows installer (`OstrichSetup.exe`), see [installer/README.md](installer/README.md) |
@@ -66,4 +69,6 @@ From an elevated PowerShell prompt, with the .NET 10 SDK installed:
 dotnet test tests/Ostrich.Core.Tests
 # Database tests need a PostgreSQL server with TimescaleDB:
 OSTRICH_TEST_SERVER="Host=localhost;Username=postgres;Password=dev" dotnet test tests/Ostrich.Db.Tests
+# Backup tests also need the server's PostgreSQL 17 bin folder on the same machine:
+#   OSTRICH_TEST_PGBIN="C:\Program Files\PostgreSQL\17\bin"
 ```

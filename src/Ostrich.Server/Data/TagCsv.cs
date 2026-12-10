@@ -19,7 +19,7 @@ public sealed class TagCsv(Db db)
     [
         "name", "description", "source", "address", "data_type", "signal_type", "unit", "span_lo", "span_hi", "sample_ms",
         "log_mode", "exc_dev", "exc_dev_pct", "exc_max", "comp_dev", "comp_dev_pct", "comp_min", "comp_max", "step",
-        "is_counter", "area", "enabled",
+        "is_counter", "area", "enabled", "rate_period",
     ];
 
     private static readonly HashSet<string> Required = ["name", "source", "address"];
@@ -37,7 +37,7 @@ public sealed class TagCsv(Db db)
                 t.Name, t.Description, t.SourceName, t.SourceAddr, t.DataType, t.SignalType, t.Unit, Num(t.SpanLo), Num(t.SpanHi),
                 t.SampleMs.ToString(CultureInfo.InvariantCulture), t.LogMode, Num(t.ExcDev), Num(t.ExcDevPct), Duration.Format(t.ExcMax),
                 Num(t.CompDev), Num(t.CompDevPct), Duration.Format(t.CompMin), Duration.Format(t.CompMax), Bool(t.Step),
-                Bool(t.IsCounter), t.Area, Bool(t.Enabled),
+                Bool(t.IsCounter), t.Area, Bool(t.Enabled), Duration.Format(t.RatePeriod),
             ];
             sb.AppendLine(string.Join(',', v.Select(Quote)));
         }
@@ -46,8 +46,8 @@ public sealed class TagCsv(Db db)
 
     public static string Template() =>
         string.Join(',', Columns) + "\n" +
-        "Line1.FT101.PV,Feed flow,WinCC,ns=2;s=Line1.FT101.PV,double,process,m3/h,0,250,1000,,,,,,,,,,false,Plant1/Line1,true\n" +
-        "Line1.P101.Running,Feed pump running,WinCC,ns=2;s=Line1.P101.Running,bool,digital,,,,1000,,,,,,,,,,false,Plant1/Line1,true\n";
+        "Line1.FT101.PV,Feed flow,WinCC,ns=2;s=Line1.FT101.PV,double,process,m3/h,0,250,1000,,,,,,,,,,false,Plant1/Line1,true,\n" +
+        "Line1.P101.Running,Feed pump running,WinCC,ns=2;s=Line1.P101.Running,bool,digital,,,,1000,,,,,,,,,,false,Plant1/Line1,true,\n";
 
     public async Task<CsvImportResult> ImportAsync(string actor, TextReader reader, CancellationToken ct = default)
     {
@@ -101,6 +101,7 @@ public sealed class TagCsv(Db db)
                         IsCounter = ParseBool(Get("is_counter"), "is_counter") ?? false,
                         Area = Get("area"),
                         Enabled = ParseBool(Get("enabled"), "enabled") ?? true,
+                        RatePeriod = Duration.Parse(Get("rate_period"), "rate_period"),
                     };
                     var src = Get("source");
                     if (src is null || !sources.TryGetValue(src, out var sid)) throw new ValidationException($"source '{src}' does not exist. Add it under Data sources first.");

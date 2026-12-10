@@ -1,0 +1,77 @@
+@page "/api-keys"
+@attribute [Authorize(Roles = Roles.Administrator)]
+@inherits OstrichPage
+@inject ApiKeyStore Keys
+
+<PageTitle>API keys · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>API keys</h1>
+    <a class="button" href="api/v1/openapi.json" target="_blank">API description (OpenAPI)</a>
+</div>
+<p class="muted">Keys for systems that read Ostrich over its REST API (ERP, MES, reporting servers, scripts).
+    Send the key as <code>Authorization: Bearer ost_…</code>. Example: <code>GET /api/v1/report?tags=Line1.Flow&amp;from=2026-01-01&amp;to=2026-12-31&amp;level=1d</code>.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+@if (newKey is not null)
+{
+    <div class="alert ok">
+        <p>Copy this key now. Ostrich keeps only a fingerprint of it, so it cannot be shown again.</p>
+        <p class="secret">@newKey</p>
+    </div>
+}
+
+<div class="form-grid narrow">
+    <label>Name (who uses it) <input @bind="name" placeholder="e.g. SAP production orders" /></label>
+    <label>Role
+        <select @bind="role">
+            @foreach (var r in ApiKeyStore.KeyRoles) { <option value="@r">@Roles.Label(r) – @Roles.Describe(r)</option> }
+        </select>
+    </label>
+</div>
+<div class="form-actions left"><button class="primary" disabled="@Busy" @onclick="Create">Create key</button></div>
+
+<table class="grid">
+    <thead><tr><th>Name</th><th>Key starts with</th><th>Role</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var k in keys)
+        {
+            <tr class="@(k.RevokedAt is null ? "" : "disabled")">
+                <td>@k.Name</td>
+                <td class="mono">@k.Prefix…</td>
+                <td>@Roles.Label(k.Role)</td>
+                <td>@k.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd") by @k.CreatedBy</td>
+                <td>@(k.LastUsedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
+                <td class="actions">
+                    @if (k.RevokedAt is null) { <button class="small danger" disabled="@Busy" @onclick="() => Revoke(k)">Revoke</button> }
+                    else { <span class="muted">revoked @k.RevokedAt.Value.ToLocalTime().ToString("yyyy-MM-dd")</span> }
+                </td>
+            </tr>
+        }
+        @if (keys.Count == 0) { <tr><td colspan="6" class="empty">No API keys yet.</td></tr> }
+    </tbody>
+</table>
+
+@code {
+    private List<ApiKey> keys = [];
+    private string name = "", role = Roles.Viewer;
+    private string? newKey;
+
+    protected override async Task LoadAsync() => keys = await Keys.GetAllAsync();
+
+    private async Task Create()
+    {
+        newKey = null;
+        string? key = null;
+        if (await RunAsync(async () => key = await Keys.CreateAsync(Actor, name, role), null))
+        {
+            newKey = key;
+            name = "";
+        }
+    }
+
+    private async Task Revoke(ApiKey k)
+    {
+        if (!await ConfirmAsync($"Revoke the key '{k.Name}'? Systems using it stop working at once.")) return;
+        await RunAsync(() => Keys.RevokeAsync(Actor, k.KeyId), $"Key '{k.Name}' revoked.");
+    }
+}

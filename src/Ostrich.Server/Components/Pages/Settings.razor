@@ -2,6 +2,7 @@
 @attribute [Authorize(Roles = Roles.Administrator)]
 @inherits OstrichPage
 @inject ConfigRepository Config
+@inject Ostrich.Server.Reporting.ReportRepository Reports
 @using System.Text.Json
 
 <PageTitle>Site settings · Ostrich</PageTitle>
@@ -55,13 +56,31 @@
     private static string Text(string json) =>
         JsonSerializer.Deserialize<JsonElement>(json) is { ValueKind: JsonValueKind.String } e ? e.GetString()! : json;
 
-    private Task Save() => RunAsync(async () =>
+    private bool recalculating;
+
+    private async Task Save()
+    {
+        recalculating = false;
+        await RunAsync(async () =>
     {
         if (string.IsNullOrWhiteSpace(siteName)) throw new ValidationException("Enter a site name.");
         if (!TimeZoneInfo.TryFindSystemTimeZoneById(timeZone, out _)) throw new ValidationException($"Unknown time zone '{timeZone}'. Use an IANA name such as Africa/Johannesburg.");
+        var oldZone = settings.FirstOrDefault(s => s.Key == "site.time_zone") is { } z ? Text(z.Value) : "UTC";
+        var oldStart = settings.FirstOrDefault(s => s.Key == "site.production_day_start") is { } st ? Text(st.Value) : "06:00";
         await Config.SaveSettingAsync(Actor, "site.name", JsonSerializer.Serialize(siteName.Trim()));
         await Config.SaveSettingAsync(Actor, "site.time_zone", JsonSerializer.Serialize(timeZone));
         await Config.SaveSettingAsync(Actor, "site.production_day_start", JsonSerializer.Serialize(dayStart.ToString("HH:mm")));
         await Config.SaveSettingAsync(Actor, "licence.tier", JsonSerializer.Serialize(tier));
+        // Daily buckets follow the time zone and the production day: recalculate them (and hours,
+        // if either zone is not a whole number of hours from UTC).
+        if (oldZone != timeZone || oldStart != dayStart.ToString("HH:mm"))
+        {
+            static bool Odd(string id) => TimeZoneInfo.TryFindSystemTimeZoneById(id, out var z) && z.BaseUtcOffset.Minutes != 0;
+            string[] levels = oldZone != timeZone && (Odd(oldZone) || Odd(timeZone)) ? ["1h", "1d"] : ["1d"];
+            await Reports.RecalculateAsync(Actor, null, new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), levels);
+            recalculating = true;
+        }
     }, "Settings saved.");
+        if (recalculating) Message = "Settings saved. Daily rollups are being recalculated for the new time zone or production day; reports fill in again over the next minutes.";
+    }
 }

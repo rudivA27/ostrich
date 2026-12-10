@@ -80,6 +80,7 @@ public sealed class ConfigRepository(Db db)
                    (SELECT count(*) FROM ostrich.tag t WHERE t.source_id = s.source_id)::int AS tag_count,
                    s.settings::text AS settings
             FROM ostrich.source s LEFT JOIN ostrich.collector c USING (collector_id)
+            WHERE s.kind <> 'calc' -- the built-in source of calculated tags is managed on its own page
             ORDER BY s.name");
         return rows.Select(r => new Source
         {
@@ -209,9 +210,9 @@ public sealed class ConfigRepository(Db db)
     }
 
     internal const string TagColumns = "name, description, data_type, signal_type, unit, span_lo, span_hi, source_id, source_addr, sample_ms, " +
-        "log_mode, exc_dev, exc_dev_pct, exc_max, comp_dev, comp_dev_pct, comp_min, comp_max, step, is_counter, area, enabled";
+        "log_mode, exc_dev, exc_dev_pct, exc_max, comp_dev, comp_dev_pct, comp_min, comp_max, step, is_counter, rate_period, area, enabled";
     internal const string TagValues = "@Name, @Description, @DataType, @SignalType, @Unit, @SpanLo, @SpanHi, @SourceId, @SourceAddr, @SampleMs, " +
-        "@LogMode, @ExcDev, @ExcDevPct, @ExcMax, @CompDev, @CompDevPct, @CompMin, @CompMax, @Step, @IsCounter, @Area, @Enabled";
+        "@LogMode, @ExcDev, @ExcDevPct, @ExcMax, @CompDev, @CompDevPct, @CompMin, @CompMax, @Step, @IsCounter, @RatePeriod, @Area, @Enabled";
 
     public static void ValidateTag(Tag x)
     {

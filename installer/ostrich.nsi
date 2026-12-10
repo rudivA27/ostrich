@@ -72,7 +72,7 @@ Var hServerUrl
 
 Section "-Stop running services"
   SetOutPath "$INSTDIR"
-  nsExec::Exec 'powershell.exe -NoProfile -Command "Stop-Service OstrichServer,OstrichCollector -Force -ErrorAction SilentlyContinue"'
+  nsExec::Exec 'powershell.exe -NoProfile -Command "Stop-Service OstrichServer,OstrichBackup,OstrichCollector -Force -ErrorAction SilentlyContinue"'
   Pop $0
 SectionEnd
 
@@ -81,6 +81,8 @@ Section "Ostrich Server (database + configuration web interface)" SecServer
   File /r "${STAGE}\server\*.*"
   SetOutPath "$INSTDIR\migrator"
   File /r "${STAGE}\migrator\*.*"
+  SetOutPath "$INSTDIR\backup"
+  File /r "${STAGE}\backup\*.*"
   SetOutPath "$INSTDIR\setup"
   File "${STAGE}\setup\timescaledb.zip"
   File "${STAGE}\setup\timescaledb.version"
@@ -152,7 +154,7 @@ Section "-Uninstaller"
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "For the site server: PostgreSQL 17 + TimescaleDB, the Ostrich database, and the configuration web interface (users, collectors, data sources, tags, deadbands)."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "For the site server: PostgreSQL 17 + TimescaleDB, the Ostrich database, the web interface (reports, trends, configuration) and the backup service."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCollector} "For SCADA or OPC UA servers (WinCC, Ignition): the collector Windows service. It can also run on the site server."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecSim} "A simulated plant OPC UA server (opc.tcp://localhost:4841) for trying Ostrich without a SCADA. Started from the Start menu; not a service."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -373,6 +375,7 @@ Section "Uninstall"
   Pop $0
   RMDir /r "$INSTDIR\server"
   RMDir /r "$INSTDIR\migrator"
+  RMDir /r "$INSTDIR\backup"
   RMDir /r "$INSTDIR\collector"
   RMDir /r "$INSTDIR\tools"
   RMDir /r "$INSTDIR\setup"

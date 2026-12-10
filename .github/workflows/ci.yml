@@ -61,6 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $env:OSTRICH_TEST_SERVER = "Host=localhost;Username=postgres;Password=$env:PGPASSWORD"
+          $env:OSTRICH_TEST_PGBIN = Join-Path $env:PG17ROOT 'bin'
           dotnet test tests/Ostrich.Db.Tests -c Release
       - name: Load test smoke run (2 minutes, 40,000 tags)
         shell: pwsh

@@ -81,7 +81,14 @@
                         <div class="sub">@lv.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
                     }
                 </td>
-                <td class="actions"><a class="button small" href="trend?tags=@t.TagId">Trend</a> <button class="link" @onclick="() => Edit(t)">Edit</button></td>
+                @if (sources.Any(s => s.SourceId == t.SourceId))
+                {
+                    <td class="actions"><a class="button small" href="trend?tags=@t.TagId">Trend</a> <button class="link" @onclick="() => Edit(t)">Edit</button></td>
+                }
+                else
+                {
+                    <td class="actions"><a class="button small" href="reports?tags=@t.TagId">Report</a> <a class="link" href="calculated-tags">Formula</a></td>
+                }
             </tr>
         }
         @if (result.Items.Count == 0 && loaded)
@@ -126,6 +133,15 @@
                 <label>Span low <InputNumber @bind-Value="editing.SpanLo" step="any" /></label>
                 <label>Span high <InputNumber @bind-Value="editing.SpanHi" step="any" /></label>
                 <label>Sample interval (ms) <InputNumber @bind-Value="editing.SampleMs" /></label>
+                <label>Totals: rate is per
+                    <select value="@(editing.RatePeriod?.TotalSeconds.ToString() ?? "")" @onchange="e => editing.RatePeriod = double.TryParse(e.Value?.ToString(), out var s) ? TimeSpan.FromSeconds(s) : null">
+                        <option value="">From the unit (m3/h = per hour; none = no total)</option>
+                        <option value="1">second</option>
+                        <option value="60">minute</option>
+                        <option value="3600">hour</option>
+                        <option value="86400">day</option>
+                    </select>
+                </label>
                 <div class="checks">
                     <label class="check"><InputCheckbox @bind-Value="editing.IsCounter" /> Counter / totaliser</label>
                     <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
