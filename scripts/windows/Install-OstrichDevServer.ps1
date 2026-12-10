@@ -82,6 +82,10 @@ if (-not (Test-Path "$PgRoot\bin\postgres.exe")) {
   if ($p.ExitCode -ne 0) { throw "PostgreSQL installer exited with $($p.ExitCode)" }
 }
 
+$pgVersion = & "$PgRoot\bin\postgres.exe" --version
+if ($pgVersion -notmatch '\s17\.') { throw "PostgreSQL at $PgRoot is '$pgVersion'; Ostrich needs PostgreSQL 17." }
+Write-Host "PostgreSQL: $pgVersion"
+
 $service = Get-PgService
 if (-not $service) { throw 'No PostgreSQL 17 Windows service found.' }
 Set-Service $service.Name -StartupType Automatic

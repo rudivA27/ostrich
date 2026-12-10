@@ -37,11 +37,24 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      # GitHub's Windows runners ship PostgreSQL 17 (PGROOT, PGPASSWORD=root).
+      # GitHub's Windows runners ship PostgreSQL (PGROOT, PGPASSWORD=root), but
+      # not always version 17 (windows-2022 has an older one), so install 17 when needed.
+      - name: Ensure PostgreSQL 17
+        shell: pwsh
+        run: |
+          $ver = & "$env:PGBIN\postgres.exe" --version
+          Write-Host "Runner PostgreSQL: $ver"
+          if ($ver -match '\s17\.') {
+            "PG17ROOT=$env:PGROOT" >> $env:GITHUB_ENV
+          } else {
+            Get-Service postgresql* | Stop-Service -ErrorAction SilentlyContinue
+            choco install postgresql17 -y --no-progress --params "/Password:$env:PGPASSWORD /Port:5432"
+            "PG17ROOT=$env:ProgramFiles\PostgreSQL\17" >> $env:GITHUB_ENV
+          }
       - name: Install TimescaleDB and apply migrations
         shell: pwsh
         run: |
-          ./scripts/windows/Install-OstrichDevServer.ps1 -PgRoot $env:PGROOT `
+          ./scripts/windows/Install-OstrichDevServer.ps1 -PgRoot $env:PG17ROOT `
             -SuperuserPassword (ConvertTo-SecureString $env:PGPASSWORD -AsPlainText -Force)
       - name: Database tests
         shell: pwsh
