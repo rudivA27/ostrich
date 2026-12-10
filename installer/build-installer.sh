@@ -21,6 +21,7 @@ publish() {
 publish src/Ostrich.Server server
 publish src/Ostrich.Collector collector
 publish src/Ostrich.Migrator migrator
+publish tools/Ostrich.OpcUaSim opcua-sim
 rm -f "$STAGE"/server/appsettings.Development.json "$STAGE"/collector/appsettings.Development.json
 
 TS_ZIP="$OUT/timescaledb-$TIMESCALE_VERSION-pg17-windows-amd64.zip"

@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem OstrichSetup-*.exe).FullName
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/S', "/PGPASSWORD=$env:PGPASSWORD", "/PGROOT=$env:PGROOT"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/S', '/SIMULATOR', "/PGPASSWORD=$env:PGPASSWORD", "/PGROOT=$env:PGROOT"
           Get-ChildItem "$env:ProgramData\Ostrich\logs" | ForEach-Object { Write-Host "==== $($_.Name)"; Get-Content $_.FullName }
           if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
       - name: Check services and web interface
@@ -57,6 +57,45 @@ jobs:
           if ($h.database -ne 'ok') { throw 'Database not reachable from the server' }
           $r = Invoke-WebRequest http://localhost:5080/setup -UseBasicParsing
           if ($r.Content -notmatch 'Create administrator') { throw 'First-run page not served' }
+      - name: Collect from the OPC UA test server
+        shell: pwsh
+        run: |
+          $psql = Join-Path $env:PGROOT 'bin\psql.exe'
+          function Sql([string] $q) { & $psql -h localhost -U postgres -d ostrich -X -q -t -A -v ON_ERROR_STOP=1 -c $q }
+          Get-Content "$env:ProgramData\Ostrich\collector.json"
+          $sim = Start-Process "$env:ProgramFiles\Ostrich\tools\opcua-sim\ostrich-opcua-sim.exe" -ArgumentList '--lines', '2' -PassThru `
+            -RedirectStandardOutput sim.log -RedirectStandardError sim.err
+          # The collector enrols by itself and waits for approval.
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Sql "SELECT count(*) FROM ostrich.collector WHERE state='pending'") -ne '1') {
+            if ((Get-Date) -gt $deadline) { throw 'Collector did not enrol' }
+            Start-Sleep 2
+          }
+          Sql "UPDATE ostrich.collector SET state='approved'"
+          Sql @"
+          INSERT INTO ostrich.source (name, kind, collector_id, endpoint, settings)
+            SELECT 'Sim', 'opcua', collector_id, 'opc.tcp://localhost:4841',
+                   '{"securityMode":"None","securityPolicy":"None","authentication":"Anonymous","publishingIntervalMs":1000}'
+            FROM ostrich.collector;
+          INSERT INTO ostrich.tag (name, data_type, signal_type, span_lo, span_hi, source_id, source_addr)
+            SELECT n, dt, st, 0, 200, (SELECT source_id FROM ostrich.source WHERE name='Sim'), 'nsu=urn:ostrich:opcua-sim;s=' || a
+            FROM (VALUES ('L1.Flow','double','process','Line1.Flow'), ('L1.Running','bool','digital','Line1.Pump1.Running'),
+                         ('L1.Batch','string','setpoint','Line1.BatchId')) v(n, dt, st, a);
+          "@
+          $deadline = (Get-Date).AddSeconds(120)
+          while ($true) {
+            $n = Sql "SELECT (SELECT count(DISTINCT tag_id) FROM ostrich.tag_value) + (SELECT count(DISTINCT tag_id) FROM ostrich.tag_value_text)"
+            Write-Host "tags with values: $n"
+            if ($n -eq '3') { break }
+            if ((Get-Date) -gt $deadline) {
+              Sql "SELECT * FROM ostrich.collector_status"
+              Get-Content sim.log, sim.err -ErrorAction SilentlyContinue
+              throw 'No values collected'
+            }
+            Start-Sleep 3
+          }
+          Sql "SELECT t.name, count(*), max(v.ts) FROM ostrich.tag_value v JOIN ostrich.tag t USING (tag_id) GROUP BY 1"
+          Stop-Process $sim -ErrorAction SilentlyContinue
       - name: Run the installer again (upgrade path)
         shell: pwsh
         run: |

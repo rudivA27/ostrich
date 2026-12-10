@@ -24,6 +24,7 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build -c Release
       - run: dotnet test tests/Ostrich.Core.Tests -c Release --no-build
+      - run: dotnet test tests/Ostrich.Collector.Tests -c Release --no-build
 
   database-windows:
     name: TimescaleDB on ${{ matrix.os }}

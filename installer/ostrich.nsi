@@ -52,6 +52,7 @@ VIAddVersionKey "LegalCopyright" "Ostrich"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom DatabasePage DatabasePageLeave
+Page custom CollectorPage CollectorPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -66,6 +67,8 @@ Var hPassword
 Var hInstaller
 Var hPort
 Var PgRoot
+Var ServerUrl
+Var hServerUrl
 
 Section "-Stop running services"
   SetOutPath "$INSTDIR"
@@ -110,12 +113,28 @@ Section "Ostrich Collector (on SCADA / OPC UA servers)" SecCollector
   SetOutPath "$INSTDIR\setup"
   File "Setup-OstrichCollector.ps1"
   DetailPrint "Installing the Ostrich Collector service..."
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\Setup-OstrichCollector.ps1" -InstallDir "$INSTDIR"'
+  ${If} ${SectionIsSelected} ${SecServer}
+    StrCpy $ServerUrl "http://localhost:$WebPort/"
+  ${EndIf}
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\Setup-OstrichCollector.ps1" -InstallDir "$INSTDIR" -ServerUrl "$ServerUrl"'
   Pop $0
   ${If} $0 != "0"
     MessageBox MB_ICONSTOP|MB_OK "Ostrich Collector setup failed (code $0). See $COMMONPROGRAMDATA\Ostrich\logs." /SD IDOK
     Abort
   ${EndIf}
+  ${If} $ServerUrl != ""
+    WriteRegStr HKLM "Software\Ostrich" "ServerUrl" "$ServerUrl"
+  ${EndIf}
+SectionEnd
+
+Section /o "OPC UA test server (simulated plant, for trials only)" SecSim
+  SetOutPath "$INSTDIR\tools\opcua-sim"
+  File /r "${STAGE}\opcua-sim\*.*"
+  FileOpen $0 "$INSTDIR\tools\opcua-sim\Start OPC UA test server.cmd" w
+  FileWrite $0 '@echo off$\r$\ntitle Ostrich OPC UA test server$\r$\n"%~dp0ostrich-opcua-sim.exe" %*$\r$\npause$\r$\n'
+  FileClose $0
+  CreateDirectory "$SMPROGRAMS\Ostrich"
+  CreateShortcut "$SMPROGRAMS\Ostrich\OPC UA test server.lnk" "$INSTDIR\tools\opcua-sim\Start OPC UA test server.cmd"
 SectionEnd
 
 Section "-Uninstaller"
@@ -135,6 +154,7 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecServer} "For the site server: PostgreSQL 17 + TimescaleDB, the Ostrich database, and the configuration web interface (users, collectors, data sources, tags, deadbands)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCollector} "For SCADA or OPC UA servers (WinCC, Ignition): the collector Windows service. It can also run on the site server."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecSim} "A simulated plant OPC UA server (opc.tcp://localhost:4841) for trying Ostrich without a SCADA. Started from the Start menu; not a service."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInit
@@ -151,7 +171,8 @@ Function .onInit
   StrCpy $PgInstaller "${DEFAULT_PG_INSTALLER}"
   StrCpy $PgRoot "$PROGRAMFILES64\PostgreSQL\17"
 
-  ; Unattended install: OstrichSetup.exe /S /PGPASSWORD=... [/PGINSTALLER=url-or-path] [/PGROOT=dir] [/WEBPORT=5080] [/COLLECTORONLY]
+  ; Unattended install: OstrichSetup.exe /S /PGPASSWORD=... [/PGINSTALLER=url-or-path] [/PGROOT=dir] [/WEBPORT=5080]
+  ;   [/COLLECTORONLY /SERVERURL=http://site-server:5080/] [/SIMULATOR]
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/PGPASSWORD=" $0
@@ -177,6 +198,17 @@ Function .onInit
   ${GetOptions} $R0 "/COLLECTORONLY" $0
   ${IfNot} ${Errors}
     !insertmacro UnselectSection ${SecServer}
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/SIMULATOR" $0
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SecSim}
+  ${EndIf}
+  ReadRegStr $ServerUrl HKLM "Software\Ostrich" "ServerUrl"
+  ClearErrors
+  ${GetOptions} $R0 "/SERVERURL=" $0
+  ${IfNot} ${Errors}
+    StrCpy $ServerUrl $0
   ${EndIf}
 
   StrCpy $PgFound "0"
@@ -221,6 +253,41 @@ Function DatabasePage
   ${NSD_CreateNumber} 0 116u 20% 12u "$WebPort"
   Pop $hPort
   nsDialogs::Show
+FunctionEnd
+
+; Collector-only installs ask where the Ostrich Server is. With the server on the same
+; machine the collector uses http://localhost:<web port>/.
+Function CollectorPage
+  ${IfNot} ${SectionIsSelected} ${SecCollector}
+    Abort
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecServer}
+    Abort
+  ${EndIf}
+  ${If} $ServerUrl == ""
+    StrCpy $ServerUrl "http://ostrich-server:5080/"
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Ostrich Server" "Where the collector sends its data"
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateLabel} 0 0 100% 36u "The collector gets its configuration from the Ostrich Server and sends data there. Enter the address of the site server's Ostrich web interface. After installing, approve this collector on the server's Collectors page."
+  Pop $0
+  ${NSD_CreateLabel} 0 44u 100% 10u "Ostrich Server address:"
+  Pop $0
+  ${NSD_CreateText} 0 56u 80% 12u "$ServerUrl"
+  Pop $hServerUrl
+  nsDialogs::Show
+FunctionEnd
+
+Function CollectorPageLeave
+  ${NSD_GetText} $hServerUrl $ServerUrl
+  StrCpy $0 $ServerUrl 7
+  StrCpy $1 $ServerUrl 8
+  ${If} $0 != "http://"
+  ${AndIf} $1 != "https://"
+    MessageBox MB_ICONEXCLAMATION "Enter an address starting with http:// or https://, for example http://ostrich-server:5080/"
+    Abort
+  ${EndIf}
 FunctionEnd
 
 Function BrowseInstaller
@@ -307,6 +374,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\server"
   RMDir /r "$INSTDIR\migrator"
   RMDir /r "$INSTDIR\collector"
+  RMDir /r "$INSTDIR\tools"
   RMDir /r "$INSTDIR\setup"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
