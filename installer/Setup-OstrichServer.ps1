@@ -92,7 +92,9 @@ try {
     Write-Host "Installing TimescaleDB $tsVersion..."
     $unzip = Join-Path $env:TEMP "ostrich-timescaledb-$tsVersion"
     if (Test-Path $unzip) { Remove-Item $unzip -Recurse -Force }
-    Expand-Archive $tsZip -DestinationPath $unzip
+    # .NET directly: Expand-Archive breaks when PowerShell 7's module path leaks into Windows PowerShell.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($tsZip, $unzip)
     $dlls = Get-ChildItem $unzip -Recurse -Filter 'timescaledb*.dll'
     $ext  = Get-ChildItem $unzip -Recurse -Include 'timescaledb*.sql', 'timescaledb.control'
     if (-not $dlls -or -not $ext) { throw "Unexpected TimescaleDB archive layout in $unzip" }
