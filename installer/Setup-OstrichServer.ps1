@@ -47,8 +47,14 @@ try {
   }
 
   function Invoke-Psql([string] $Sql, [string] $Db = 'postgres') {
-    $out = & "$PgRoot\bin\psql.exe" -h localhost -p $PgPort -U postgres -d $Db -v ON_ERROR_STOP=1 -X -q -t -A -c $Sql
-    if ($LASTEXITCODE -ne 0) { throw "psql failed: $Sql" }
+    # Windows PowerShell mangles double quotes inside native-command arguments, so the SQL
+    # goes through a file (UTF-8 without BOM) instead of -c.
+    $file = [IO.Path]::GetTempFileName()
+    try {
+      [IO.File]::WriteAllText($file, $Sql)
+      $out = & "$PgRoot\bin\psql.exe" -h localhost -p $PgPort -U postgres -d $Db -v ON_ERROR_STOP=1 -X -q -t -A -f $file
+      if ($LASTEXITCODE -ne 0) { throw "psql failed: $Sql" }
+    } finally { Remove-Item $file -ErrorAction SilentlyContinue }
     return $out
   }
 
