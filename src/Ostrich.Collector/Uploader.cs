@@ -117,7 +117,7 @@ public sealed class Uploader(ValuePipeline pipeline, DiskBuffer buffer, ServerCl
     private void Failed(Exception ex)
     {
         _failures++;
-        var delay = TimeSpan.FromSeconds(Math.Min(60, Math.Pow(2, Math.Min(_failures, 6))));
+        var delay = TimeSpan.FromSeconds(Math.Min(10, Math.Pow(2, Math.Min(_failures, 4))));
         _retryAt = DateTimeOffset.UtcNow + delay;
         state.UploadError = ex.Message;
         if (_failures == 1 || _failures % 20 == 0)

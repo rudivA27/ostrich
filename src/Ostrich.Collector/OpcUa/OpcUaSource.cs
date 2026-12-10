@@ -280,6 +280,7 @@ public sealed class OpcUaSource : IAsyncDisposable
             PublishingInterval = interval,
             KeepAliveCount = (uint)Math.Max(3, 10_000 / interval),
             LifetimeCount = (uint)Math.Max(30, 3 * Math.Max(3, 10_000 / interval) * 4),
+            MinLifetimeInterval = (uint)Math.Min(uint.MaxValue, session.SessionTimeout),
             MaxNotificationsPerPublish = 0,
             Priority = 100,
             TimestampsToReturn = TimestampsToReturn.Both,
