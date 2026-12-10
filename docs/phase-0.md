@@ -30,3 +30,7 @@ fallback is a Linux VM under Hyper-V on the same Windows server.
 | Date | Machine | Duration | Rate (rows/s) | Max lag | Compression | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-09 | Linux container, 4 vCPU, TimescaleDB 2.32.2 / PG 17 (development check, not the gate) | 3 min | 31,955 (target 32,013) | 0.4 s | 14.5x (651 MB to 45 MB) | Pass |
+| 2026-12-10 | GitHub Actions Windows Server 2022, 4 vCPU, PostgreSQL 17 + TimescaleDB 2.32.2 (CI smoke test) | 2 min | 31,978 | 0.2 s | n/a | Pass |
+| 2026-12-10 | GitHub Actions Windows Server 2025, 4 vCPU, PostgreSQL 17.12 + TimescaleDB 2.32.2 (CI smoke test) | 2 min | 31,968 | 0.3 s | n/a | Pass |
+
+Windows 11 Pro has no GitHub-hosted runner, so it is covered by a manual run of the same scripts.
