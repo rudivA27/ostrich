@@ -1,3 +1,4 @@
+using Ostrich.Core.Protocol;
 using System.Text;
 using System.Text.Json;
 using Dapper;

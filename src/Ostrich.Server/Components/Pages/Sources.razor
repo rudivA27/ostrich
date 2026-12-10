@@ -117,7 +117,7 @@
                 SecurityMode = s.OpcUa.SecurityMode, SecurityPolicy = s.OpcUa.SecurityPolicy, Authentication = s.OpcUa.Authentication,
                 Username = s.OpcUa.Username, Password = null, PublishingIntervalMs = s.OpcUa.PublishingIntervalMs,
                 SessionTimeoutMs = s.OpcUa.SessionTimeoutMs, MaxItemsPerSubscription = s.OpcUa.MaxItemsPerSubscription,
-                AutoAcceptServerCertificate = s.OpcUa.AutoAcceptServerCertificate,
+                AutoAcceptServerCertificate = s.OpcUa.AutoAcceptServerCertificate, TrustedCertificates = [.. s.OpcUa.TrustedCertificates],
             },
         };
     }

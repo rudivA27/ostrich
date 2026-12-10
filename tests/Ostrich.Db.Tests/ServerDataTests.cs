@@ -1,3 +1,4 @@
+using Ostrich.Core.Protocol;
 using Npgsql;
 using Ostrich.Server.Auth;
 using Ostrich.Server.Data;
