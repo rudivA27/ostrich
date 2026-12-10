@@ -47,7 +47,19 @@ try {
     & sc.exe config $svcName start= delayed-auto | Out-Null
   }
   & sc.exe failure $svcName reset= 86400 actions= restart/5000/restart/10000/restart/60000 | Out-Null
-  Start-Service $svcName
+  # The first start can fail if the service exits early (seen once in CI on a fresh server);
+  # Windows restarts it anyway (failure actions above). Retry, and log why before giving up.
+  for ($try = 1; ; $try++) {
+    try { Start-Service $svcName -ErrorAction Stop; break }
+    catch {
+      Get-EventLog Application -Newest 50 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -in 'Ostrich Collector', '.NET Runtime', 'Application Error' -and $_.TimeGenerated -gt (Get-Date).AddMinutes(-5) } |
+        Select-Object -First 5 | ForEach-Object { Write-Host "$($_.TimeGenerated) $($_.Source): $($_.Message)" }
+      if ($try -ge 3) { throw }
+      Write-Host "Ostrich Collector did not start (attempt $try): $($_.Exception.Message). Retrying..."
+      Start-Sleep -Seconds 5
+    }
+  }
   Write-Host 'Ostrich Collector service is running. Approve it on the Collectors page of the Ostrich web interface.'
   exit 0
 }
