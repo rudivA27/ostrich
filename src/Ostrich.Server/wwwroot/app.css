@@ -123,3 +123,29 @@ legend { font-weight: 600; padding: 0 4px; }
 .blazor-error-boundary { background: #fdecea; padding: 1rem; color: #7a1c16; }
 .blazor-error-boundary::after { content: "An error has occurred."; }
 .validation-message { color: var(--bad); font-size: .85em; }
+
+/* Phase 1: collectors, browse, trend */
+.alert.approval { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.grid tr.source-row td { background: #fbfcfd; padding: 6px 10px 6px 28px; font-size: .92em; }
+.sub.err, .err { color: var(--bad); }
+.cert { margin-top: 6px; padding: 8px 10px; background: #fff6e0; border: 1px solid #f0d18a; border-radius: 6px; }
+button.small { padding: 3px 10px; margin-left: 8px; }
+.browse { display: grid; grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr); gap: 16px; margin-top: 12px; }
+.crumbs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 8px 0; }
+.crumbs button.link { padding: 2px 2px; }
+.node-icon { display: inline-block; width: 18px; color: var(--muted); }
+.panel.tight { padding: 10px 14px; margin-top: 12px; }
+.scroll { max-height: 60vh; overflow-y: auto; }
+.trend-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.trend-bar select, .trend-bar input { width: auto; }
+.trend-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.trend-tags .pill { font-size: .85rem; padding: 3px 4px 3px 10px; display: inline-flex; align-items: center; gap: 4px; border-left: 4px solid var(--c, #999); }
+.trend-tags .pill button { border: none; background: none; cursor: pointer; color: var(--muted); padding: 0 4px; }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; margin-top: 12px; min-height: 420px; }
+.suggest { position: relative; max-width: 420px; flex: 1; }
+.suggest ul { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; list-style: none; margin: 2px 0 0; padding: 4px 0; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; }
+.suggest li { padding: 6px 10px; cursor: pointer; }
+.suggest li:hover { background: #eef4f7; }
+.q-bad { color: var(--bad); }
+.q-uncertain { color: var(--warn); }
+.button.small { padding: 3px 10px; font-size: .9em; }

@@ -4,12 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <base href="/" />
+    <link rel="stylesheet" href="@Assets["lib/uplot/uPlot.min.css"]" />
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 <body>
     <Routes @rendermode="PageRenderMode" />
+    <script src="@Assets["lib/uplot/uPlot.iife.min.js"]"></script>
+    <script src="@Assets["trend.js"]"></script>
     <script src="_framework/blazor.web.js"></script>
 </body>
 </html>

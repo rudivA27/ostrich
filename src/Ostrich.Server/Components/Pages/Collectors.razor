@@ -1,40 +1,84 @@
 @page "/collectors"
 @attribute [Authorize(Roles = Roles.Engineer)]
 @inherits OstrichPage
+@implements IDisposable
 @inject ConfigRepository Config
+@inject Ostrich.Server.Collection.CollectorRegistry Registry
 
 <PageTitle>Collectors · Ostrich</PageTitle>
 <div class="page-head">
     <h1>Collectors</h1>
-    <button class="primary" @onclick="New">Add collector</button>
+    <button @onclick="New">Add collector</button>
 </div>
-<p class="muted">A collector is the Ostrich Collector Windows service on a SCADA or OPC UA server. It reads its data sources, buffers values on disk if the network or database is down, and writes them to this server.</p>
+<p class="muted">A collector is the Ostrich Collector Windows service on a SCADA or OPC UA server. It reads its data sources, buffers values on disk if the network or this server is down, and sends them here. A newly installed collector shows up below and starts once you approve it.</p>
 <StatusBar Error="@(editing is null ? Error : null)" Message="@Message" />
 
+@foreach (var c in items.Where(c => c.Approval == "pending"))
+{
+    <div class="alert warn approval">
+        <div>
+            <strong>@c.Name</strong> wants to join: computer <strong>@(c.Host ?? "?")</strong>, address @(c.EnrolledFrom ?? "?"),
+            version @(c.Version ?? "?"), @c.EnrolledAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm").
+            Approve it only if you installed it.
+        </div>
+        <div class="buttons">
+            <button class="primary" @onclick="() => Approve(c, true)">Approve</button>
+            <button class="danger" @onclick="() => Approve(c, false)">Reject</button>
+        </div>
+    </div>
+}
+
 <table class="grid">
-    <thead><tr><th>Name</th><th>Host</th><th>Sources</th><th>State</th><th>Last report</th><th>Version</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Computer</th><th>State</th><th class="num">Values/s</th><th class="num">Stored/s</th><th class="num">Buffered</th><th>Last report</th><th>Version</th><th></th></tr></thead>
     <tbody>
         @foreach (var c in items)
         {
-            <tr>
-                <td><strong>@c.Name</strong></td>
+            <tr class="@(c.Enabled ? "" : "disabled")">
+                <td><strong>@c.Name</strong><div class="sub">@c.SourceCount source(s)</div></td>
                 <td>@c.Host</td>
-                <td>@c.SourceCount</td>
-                <td><CollectorState Collector="c" /></td>
+                <td><CollectorState Collector="c" />@if (c.LastError is not null && c.Approval == "approved") {<div class="sub err">@c.LastError</div>}</td>
+                <td class="num">@c.ValuesPerSec?.ToString("N1")</td>
+                <td class="num">@(c.ReportedAt is null ? "" : c.Details.StoredPerSec.ToString("N1"))</td>
+                <td class="num">@(c.BufferRows is > 0 ? $"{c.BufferRows:N0} ({Bytes(c.BufferBytes)})" : c.BufferRows is null ? "" : "0")</td>
                 <td>@(c.ReportedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "never")</td>
-                <td>@c.Version</td>
+                <td>@(c.Details.Version ?? c.Version)</td>
                 <td class="actions">
                     <button class="link" @onclick="() => Edit(c)">Edit</button>
+                    @if (c.Approval is "approved" or "rejected" or "pending")
+                    {
+                        <button class="link" title="Forget this collector's key so a reinstalled collector can join under the same name" @onclick="() => ResetKey(c)">Reset key</button>
+                    }
                     <button class="link danger" @onclick="() => Delete(c)">Delete</button>
                 </td>
             </tr>
+            @foreach (var s in c.Details.Sources)
+            {
+                <tr class="source-row">
+                    <td colspan="9">
+                        <span class="pill @(s.State == "connected" ? "good" : s.State == "connecting" ? "muted" : "bad")">@s.State</span>
+                        <strong>@s.Name</strong> · @s.Tags tags@(s.BadTags > 0 ? $", {s.BadTags} not available" : "")
+                        @if (s.ServerProduct is not null) { <span class="muted"> · @s.ServerProduct</span> }
+                        @if (s.ConnectedSince is { } since) { <span class="muted"> · since @since.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span> }
+                        @if (s.Error is not null) { <div class="sub err">@s.Error</div> }
+                        @if (s.RejectedCertificate is { } rc)
+                        {
+                            <div class="cert">
+                                The OPC UA server presented a certificate the collector does not trust yet:
+                                <span class="mono">@rc.Subject</span>, thumbprint <span class="mono">@rc.Thumbprint</span>, valid until @rc.NotAfter.ToLocalTime().ToString("yyyy-MM-dd").
+                                <button class="primary small" @onclick="() => Trust(s.SourceId, rc.Thumbprint)">Trust this certificate</button>
+                            </div>
+                        }
+                    </td>
+                </tr>
+            }
         }
         @if (items.Count == 0)
         {
-            <tr><td colspan="7" class="empty">No collectors yet.</td></tr>
+            <tr><td colspan="9" class="empty">No collectors yet. Install the Ostrich Collector on a SCADA or OPC UA server (or tick it on this server) and it appears here.</td></tr>
         }
     </tbody>
 </table>
+<p class="hint">The OPC UA server must also trust the collector: in WinCC use the OPC UA certificate manager, in Ignition go to Config › OPC UA › Security and trust "Ostrich Collector". Settings: <span class="mono">%ProgramData%\Ostrich\collector.json</span> on the collector's computer.</p>
 
 <Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(editing?.CollectorId == 0 ? "Add collector" : "Edit collector")">
     @if (editing is not null)
@@ -42,8 +86,9 @@
         <StatusBar Error="@Error" />
         <EditForm Model="editing" OnValidSubmit="Save" FormName="collector">
             <label>Name <InputText @bind-Value="editing.Name" placeholder="e.g. WINCC01" /></label>
+            <p class="hint">A collector installed with this name (by default its computer name) takes over this entry when it joins, so you can assign data sources before installing it.</p>
             <label>Host (computer name or IP) <InputText @bind-Value="editing.Host" placeholder="e.g. wincc01.plant.local" /></label>
-            <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
+            <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled (a disabled collector stops collecting)</label>
             <div class="form-actions"><button type="submit" class="primary" disabled="@Busy">Save</button></div>
         </EditForm>
     }
@@ -52,8 +97,25 @@
 @code {
     private List<Collector> items = [];
     private Collector? editing;
+    private Timer? timer;
 
     protected override async Task LoadAsync() => items = await Config.GetCollectorsAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+            timer = new Timer(_ => InvokeAsync(async () => { if (editing is null) { await LoadAsync(); StateHasChanged(); } }), null, 5000, 5000);
+    }
+
+    public void Dispose() => timer?.Dispose();
+
+    private static string Bytes(long? b) => b switch
+    {
+        null => "",
+        < 1024 * 1024 => $"{b / 1024.0:N0} KB",
+        < 1024L * 1024 * 1024 => $"{b / 1024.0 / 1024:N1} MB",
+        _ => $"{b / 1024.0 / 1024 / 1024:N2} GB",
+    };
 
     private void New() { Error = null; editing = new Collector(); }
     private void Edit(Collector c) { Error = null; editing = new Collector { CollectorId = c.CollectorId, Name = c.Name, Host = c.Host, Enabled = c.Enabled }; }
@@ -63,6 +125,19 @@
         var name = editing!.Name;
         if (await RunAsync(() => Config.SaveCollectorAsync(Actor, editing), $"Saved collector {name}.")) editing = null;
     }
+
+    private Task Approve(Collector c, bool ok) =>
+        RunAsync(() => Registry.SetStateAsync(Actor, c.CollectorId, ok ? "approved" : "rejected"),
+            ok ? $"Approved {c.Name}. It starts collecting within a few seconds." : $"Rejected {c.Name}.");
+
+    private async Task ResetKey(Collector c)
+    {
+        if (await ConfirmAsync($"Forget the key of {c.Name}? The running collector stops sending until it joins again and you approve it (values are kept in its disk buffer)."))
+            await RunAsync(() => Registry.ResetKeyAsync(Actor, c.CollectorId), $"Reset the key of {c.Name}.");
+    }
+
+    private Task Trust(int sourceId, string thumbprint) =>
+        RunAsync(() => Config.TrustCertificateAsync(Actor, sourceId, thumbprint, true), "Certificate trusted. The collector reconnects within a few seconds.");
 
     private async Task Delete(Collector c)
     {

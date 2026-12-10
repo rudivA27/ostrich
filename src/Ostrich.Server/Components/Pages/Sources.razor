@@ -25,6 +25,7 @@
                 <td class="num"><a href="tags?source=@s.SourceId">@s.TagCount.ToString("N0")</a></td>
                 <td>@(s.Enabled ? "Yes" : "No")</td>
                 <td class="actions">
+                    @if (s.Kind == "opcua") { <a class="button small" href="sources/@s.SourceId/browse">Browse and add tags</a> }
                     <button class="link" @onclick="() => Edit(s)">Edit</button>
                     <button class="link danger" @onclick="() => Delete(s)">Delete</button>
                 </td>
@@ -79,6 +80,16 @@
                 <label>Session timeout (ms) <InputNumber @bind-Value="editing.OpcUa.SessionTimeoutMs" /></label>
                 <span></span>
                 <label class="check span2"><InputCheckbox @bind-Value="editing.OpcUa.AutoAcceptServerCertificate" /> Trust the server's certificate automatically (testing only)</label>
+                @if (editing.OpcUa.TrustedCertificates.Count > 0)
+                {
+                    <div class="span2 hint">Trusted server certificates (thumbprints):
+                        @foreach (var tp in editing.OpcUa.TrustedCertificates.ToList())
+                        {
+                            <span class="pill mono">@tp <button type="button" class="link danger" title="Stop trusting" @onclick="() => editing.OpcUa.TrustedCertificates.Remove(tp)">×</button></span>
+                        }
+                        <br />New server certificates are trusted on the Collectors page when a collector reports them.
+                    </div>
+                }
                 <label class="check span2"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
             </div>
             <p class="hint">WinCC: the OPC UA server needs to be licensed and enabled (default port 4862). Ignition: enable the OPC UA server module and expose the tag providers you want to collect.</p>

@@ -33,7 +33,7 @@ public sealed class FirstRunMiddleware(RequestDelegate next)
     {
         var path = ctx.Request.Path;
         bool exempt = path.StartsWithSegments("/setup") || path.StartsWithSegments("/_framework") || path.StartsWithSegments("/_blazor")
-                      || path.StartsWithSegments("/health") || Path.HasExtension(path.Value);
+                      || path.StartsWithSegments("/health") || path.StartsWithSegments("/api") || Path.HasExtension(path.Value);
         if (!exempt && HttpMethods.IsGet(ctx.Request.Method) && !await state.HasUsersAsync())
         {
             ctx.Response.Redirect("/setup");

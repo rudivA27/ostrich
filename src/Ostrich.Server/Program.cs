@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using Ostrich.Server;
 using Ostrich.Server.Auth;
+using Ostrich.Server.Collection;
 using Ostrich.Server.Components;
 using Ostrich.Server.Data;
 
@@ -34,6 +35,11 @@ builder.Services.AddSingleton<ConfigRepository>();
 builder.Services.AddSingleton<TagCsv>();
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<FirstRunState>();
+builder.Services.AddSingleton<CollectorRegistry>();
+builder.Services.AddSingleton<ValueWriter>();
+builder.Services.AddSingleton<CommandBroker>();
+builder.Services.AddSingleton<HistoryRepository>();
+builder.Services.AddRequestDecompression();
 Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
 
 // Keep sign-in cookies valid across restarts.
@@ -62,6 +68,7 @@ var app = builder.Build();
 
 if (!app.Environment.IsDevelopment()) app.UseExceptionHandler("/error", createScopeForErrors: true);
 app.UseStatusCodePagesWithReExecute("/not-found");
+app.UseRequestDecompression();
 app.UseMiddleware<FirstRunMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -95,6 +102,9 @@ app.MapGet("/export/tags.csv", async (TagCsv csv) =>
 app.MapGet("/export/tags-template.csv", () =>
     Results.File(System.Text.Encoding.UTF8.GetBytes(TagCsv.Template()), "text/csv", "ostrich-tags-template.csv"))
     .RequireAuthorization(engineer);
+
+app.MapCollectorApi();
+app.MapHistoryApi();
 
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 

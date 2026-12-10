@@ -45,7 +45,9 @@ public sealed class ConfigRepository(Db db)
         await using var c = await db.OpenAsync();
         return (await c.QueryAsync<Collector>(@"
             SELECT c.collector_id, c.name, c.host, c.version, c.enabled, c.created_at,
-                   s.reported_at, s.state, s.values_per_sec, s.buffer_rows, s.last_error,
+                   c.state AS approval, c.enrolled_at, c.enrolled_from,
+                   s.reported_at, s.state, s.values_per_sec, s.buffer_rows, s.buffer_bytes, s.buffer_capacity_bytes,
+                   s.last_error, s.details::text AS details_json,
                    (SELECT count(*) FROM ostrich.source x WHERE x.collector_id = c.collector_id)::int AS source_count
             FROM ostrich.collector c LEFT JOIN ostrich.collector_status s USING (collector_id)
             ORDER BY c.name")).ToList();
@@ -125,6 +127,18 @@ public sealed class ConfigRepository(Db db)
 
     public Task DeleteSourceAsync(string actor, int id) =>
         db.ChangeAsync(actor, (c, t) => c.ExecuteAsync("DELETE FROM ostrich.source WHERE source_id=@id", new { id }, t));
+
+    /// <summary>Trusts an OPC UA server certificate (by thumbprint) for a source; the collector picks it up with its next configuration.</summary>
+    public Task TrustCertificateAsync(string actor, int sourceId, string thumbprint, bool trust) => db.ChangeAsync(actor, async (c, t) =>
+    {
+        var json = await c.ExecuteScalarAsync<string>("SELECT settings::text FROM ostrich.source WHERE source_id=@sourceId FOR UPDATE", new { sourceId }, t)
+                   ?? throw new ValidationException("That data source no longer exists.");
+        var settings = JsonSerializer.Deserialize<OpcUaSettings>(json, Json) ?? new();
+        settings.TrustedCertificates.RemoveAll(x => string.Equals(x, thumbprint, StringComparison.OrdinalIgnoreCase));
+        if (trust) settings.TrustedCertificates.Add(thumbprint.ToUpperInvariant());
+        await c.ExecuteAsync("UPDATE ostrich.source SET settings=@s::jsonb WHERE source_id=@sourceId",
+            new { sourceId, s = JsonSerializer.Serialize(settings, Json) }, t);
+    });
 
     // ---- Signal types (default deadbands) -------------------------------------------
 
@@ -232,6 +246,32 @@ public sealed class ConfigRepository(Db db)
                 await c.ExecuteAsync("INSERT INTO ostrich.tag_alias (alias, tag_id) VALUES (@oldName, @TagId) ON CONFLICT (alias) DO UPDATE SET tag_id = EXCLUDED.tag_id",
                     new { oldName, x.TagId }, t);
             return x.TagId;
+        });
+    }
+
+    /// <summary>
+    /// Adds tags found by browsing a source. Tags whose address the source already has are skipped;
+    /// a name already in use gets a numeric suffix.
+    /// </summary>
+    public Task<(int Added, int Skipped)> ImportTagsAsync(string actor, int sourceId, IReadOnlyList<Tag> tags)
+    {
+        foreach (var t in tags) { t.SourceId = sourceId; ValidateTag(t); }
+        return db.ChangeAsync(actor, async (c, tx) =>
+        {
+            var addresses = (await c.QueryAsync<string>("SELECT source_addr FROM ostrich.tag WHERE source_id=@sourceId", new { sourceId }, tx)).ToHashSet();
+            var names = (await c.QueryAsync<string>("SELECT name FROM ostrich.tag", transaction: tx)).ToHashSet(StringComparer.Ordinal);
+            int added = 0, skipped = 0;
+            foreach (var t in tags)
+            {
+                if (!addresses.Add(t.SourceAddr)) { skipped++; continue; }
+                var name = t.Name;
+                for (var i = 2; names.Contains(name); i++) name = $"{t.Name}_{i}";
+                names.Add(name);
+                t.Name = name;
+                await c.ExecuteAsync($"INSERT INTO ostrich.tag ({TagColumns}) VALUES ({TagValues})", t, tx);
+                added++;
+            }
+            return (added, skipped);
         });
     }
 

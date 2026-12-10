@@ -1,0 +1,241 @@
+@page "/trend"
+@attribute [Authorize(Roles = Roles.Viewer)]
+@inherits OstrichPage
+@implements IAsyncDisposable
+@inject ConfigRepository Config
+@inject HistoryRepository History
+@inject NavigationManager Nav
+
+<PageTitle>Trend · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Trend</h1>
+</div>
+<StatusBar Error="@Error" Message="@Message" />
+
+<div class="trend-bar">
+    <div class="suggest">
+        <input type="search" placeholder="Add a tag: type part of its name" @bind="query" @bind:event="oninput" @bind:after="Suggest" />
+        @if (suggestions.Count > 0)
+        {
+            <ul>
+                @foreach (var t in suggestions)
+                {
+                    <li @onclick="() => Add(t)"><strong>@t.Name</strong> <span class="muted">@t.Unit @t.Description</span></li>
+                }
+            </ul>
+        }
+    </div>
+    <select @bind="Range" @bind:after="RangeChanged">
+        @foreach (var r in Ranges) { <option value="@r.Key">@r.Label</option> }
+        <option value="custom">Custom</option>
+    </select>
+    @if (Range == "custom")
+    {
+        <input type="datetime-local" @bind="customStart" @bind:after="Refresh" />
+        <span>to</span>
+        <input type="datetime-local" @bind="customEnd" @bind:after="Refresh" />
+    }
+    <button title="Earlier" @onclick="() => Shift(-0.5)">◀</button>
+    <button title="Later" @onclick="() => Shift(0.5)" disabled="@Live">▶</button>
+    <label class="check" style="margin:0"><input type="checkbox" @bind="live" @bind:after="Refresh" disabled="@(Range == "custom")" /> Live</label>
+</div>
+
+<div class="trend-tags">
+    @foreach (var t in tags)
+    {
+        <span class="pill" style="--c:@Colour(t.TagId)">
+            <a href="trend?tags=@t.TagId&range=@Range" title="Trend only this tag">@t.Name</a>
+            @if (info.TryGetValue(t.TagId, out var n)) { <span class="muted">@n</span> }
+            <button title="Remove" @onclick="() => Remove(t)">×</button>
+        </span>
+    }
+</div>
+
+<div class="chart" @ref="chartEl"></div>
+<p class="hint">Drag across the chart to zoom in. Lines join stored values; the historian keeps every value within its deadband of these lines. ≈ marks tags reduced to minimum/maximum per pixel for long ranges.</p>
+
+@if (tags.Count > 0)
+{
+    <h2>Stored values</h2>
+    <div class="trend-bar">
+        <select @bind="rawTagId" @bind:after="LoadRaw">
+            @foreach (var t in tags) { <option value="@t.TagId">@t.Name</option> }
+        </select>
+        <span class="muted">newest first, up to 200</span>
+    </div>
+    <table class="grid">
+        <thead><tr><th>Time (source)</th><th class="num">Value</th><th>Quality</th><th>Server time</th></tr></thead>
+        <tbody>
+            @foreach (var r in raw)
+            {
+                <tr>
+                    <td class="mono">@r.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                    <td class="num">@r.Value</td>
+                    <td class="@(r.Status.IsGood ? "" : r.Status.IsBad ? "q-bad" : "q-uncertain")">@r.Status.Name</td>
+                    <td class="mono muted">@r.ServerTs?.ToLocalTime().ToString("HH:mm:ss.fff")</td>
+                </tr>
+            }
+            @if (raw.Count == 0) { <tr><td colspan="4" class="empty">No values in this time range.</td></tr> }
+        </tbody>
+    </table>
+}
+
+@code {
+    private static readonly (string Key, string Label, TimeSpan Span)[] Ranges =
+    [
+        ("15m", "Last 15 minutes", TimeSpan.FromMinutes(15)), ("1h", "Last hour", TimeSpan.FromHours(1)),
+        ("8h", "Last 8 hours", TimeSpan.FromHours(8)), ("24h", "Last 24 hours", TimeSpan.FromHours(24)),
+        ("7d", "Last 7 days", TimeSpan.FromDays(7)), ("30d", "Last 30 days", TimeSpan.FromDays(30)),
+        ("365d", "Last year", TimeSpan.FromDays(365)),
+    ];
+    private static readonly string[] Palette = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf", "#7f7f7f", "#bcbd22"];
+
+    [SupplyParameterFromQuery(Name = "tags")] private string? TagsParam { get; set; }
+    [SupplyParameterFromQuery(Name = "range")] private string? RangeParam { get; set; }
+
+    private string Range { get; set; } = "1h";
+    private bool live = true;
+    private bool Live => live && Range != "custom";
+    private DateTime customStart, customEnd;
+    private string query = "";
+    private List<Tag> suggestions = [];
+    private List<Tag> tags = [];
+    private readonly Dictionary<int, string> info = [];
+    private ElementReference chartEl;
+    private DotNetObjectReference<Trend>? self;
+    private Timer? timer;
+    private int rawTagId;
+    private List<RawRow> raw = [];
+    private bool dirty = true;
+
+    protected override async Task LoadAsync()
+    {
+        if (tags.Count == 0 && !string.IsNullOrEmpty(TagsParam))
+        {
+            foreach (var id in TagsParam.Split(',').Select(s => int.TryParse(s, out var i) ? i : 0).Where(i => i > 0).Distinct().Take(16))
+                if (await Config.GetTagAsync(id) is { } t) tags.Add(t);
+            rawTagId = tags.FirstOrDefault()?.TagId ?? 0;
+        }
+        if (RangeParam is not null && Ranges.Any(r => r.Key == RangeParam)) Range = RangeParam;
+        var now = DateTime.Now;
+        customEnd = now;
+        customStart = now - Span;
+    }
+
+    private TimeSpan Span => Ranges.FirstOrDefault(r => r.Key == Range).Span is { Ticks: > 0 } s ? s : customEnd - customStart;
+
+    private (DateTimeOffset Start, DateTimeOffset End) Window()
+    {
+        if (Range == "custom") return (new DateTimeOffset(customStart), new DateTimeOffset(customEnd));
+        var end = DateTimeOffset.UtcNow;
+        return (end - Span, end);
+    }
+
+    private string Colour(int tagId) => Palette[Math.Max(0, tags.FindIndex(t => t.TagId == tagId)) % Palette.Length];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            self = DotNetObjectReference.Create(this);
+            timer = new Timer(_ => InvokeAsync(async () => { if (Live && tags.Count > 0) { await Draw(); await LoadRaw(); StateHasChanged(); } }), null, 5000, 5000);
+        }
+        if (dirty)
+        {
+            dirty = false;
+            await Draw();
+            await LoadRaw();
+            StateHasChanged();
+        }
+    }
+
+    private sealed record DrawResult(int TagId, int Points, bool Decimated);
+
+    private async Task Draw()
+    {
+        var (start, end) = Window();
+        var colours = tags.Select((t, i) => (t.TagId, i)).ToDictionary(x => x.TagId.ToString(), x => x.i);
+        var result = await JS.InvokeAsync<DrawResult[]>("ostrichTrend.show", chartEl, new
+        {
+            tags = tags.Select(t => t.TagId).ToArray(),
+            start = start.ToUnixTimeMilliseconds(),
+            end = end.ToUnixTimeMilliseconds(),
+            colours,
+            dotnet = self,
+        });
+        info.Clear();
+        foreach (var r in result) info[r.TagId] = $"{r.Points:N0} pts{(r.Decimated ? " ≈" : "")}";
+    }
+
+    private async Task LoadRaw()
+    {
+        if (rawTagId == 0) { raw = []; return; }
+        var (start, end) = Window();
+        raw = await History.GetRawAsync(rawTagId, start.UtcDateTime, end.UtcDateTime, 200);
+    }
+
+    [JSInvokable]
+    public async Task Zoom(double startMs, double endMs)
+    {
+        customStart = DateTimeOffset.FromUnixTimeMilliseconds((long)startMs).LocalDateTime;
+        customEnd = DateTimeOffset.FromUnixTimeMilliseconds((long)endMs).LocalDateTime;
+        Range = "custom";
+        await Refresh();
+        StateHasChanged();
+    }
+
+    private async Task Suggest()
+    {
+        if (query.Trim().Length < 1) { suggestions = []; return; }
+        var page = await Config.GetTagsAsync(new TagQuery(query, PageSize: 15));
+        suggestions = page.Items.Where(t => tags.All(x => x.TagId != t.TagId)).ToList();
+    }
+
+    private async Task Add(Tag t)
+    {
+        if (tags.Count >= 16) { Error = "A trend shows at most 16 tags."; return; }
+        tags.Add(t);
+        if (rawTagId == 0) rawTagId = t.TagId;
+        query = "";
+        suggestions = [];
+        await Refresh();
+    }
+
+    private async Task Remove(Tag t)
+    {
+        tags.Remove(t);
+        if (rawTagId == t.TagId) rawTagId = tags.FirstOrDefault()?.TagId ?? 0;
+        await Refresh();
+    }
+
+    private async Task RangeChanged()
+    {
+        if (Range == "custom") { var (s, e) = (DateTime.Now - TimeSpan.FromHours(1), DateTime.Now); customStart = s; customEnd = e; }
+        await Refresh();
+    }
+
+    private async Task Shift(double fraction)
+    {
+        var (start, end) = Window();
+        var delta = TimeSpan.FromTicks((long)((end - start).Ticks * fraction));
+        customStart = (start + delta).LocalDateTime;
+        customEnd = (end + delta).LocalDateTime;
+        Range = "custom";
+        await Refresh();
+    }
+
+    private Task Refresh()
+    {
+        Error = null;
+        Nav.NavigateTo($"trend?tags={string.Join(',', tags.Select(t => t.TagId))}&range={Range}", forceLoad: false, replace: true);
+        dirty = true;
+        return Task.CompletedTask;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        timer?.Dispose();
+        try { await JS.InvokeVoidAsync("ostrichTrend.dispose", chartEl); } catch { /* circuit gone */ }
+        self?.Dispose();
+    }
+}

@@ -17,6 +17,28 @@ public sealed class Collector
     public long? BufferRows { get; set; }
     public string? LastError { get; set; }
     public int SourceCount { get; set; }
+    // Enrolment (migration 0006): waiting | pending | approved | rejected.
+    public string Approval { get; set; } = "waiting";
+    public DateTime? EnrolledAt { get; set; }
+    public string? EnrolledFrom { get; set; }
+    public long? BufferBytes { get; set; }
+    public long? BufferCapacityBytes { get; set; }
+    public string? DetailsJson { get; set; }
+
+    private CollectorDetails? _details;
+    public CollectorDetails Details => _details ??= string.IsNullOrEmpty(DetailsJson)
+        ? new CollectorDetails()
+        : System.Text.Json.JsonSerializer.Deserialize<CollectorDetails>(DetailsJson, CollectorApi.Json) ?? new CollectorDetails();
+}
+
+/// <summary>The extra parts of a collector's status report, kept in collector_status.details.</summary>
+public sealed class CollectorDetails
+{
+    public string? Version { get; set; }
+    public string? Host { get; set; }
+    public long ConfigRevision { get; set; }
+    public double StoredPerSec { get; set; }
+    public List<SourceStatus> Sources { get; set; } = [];
 }
 
 public sealed class Source

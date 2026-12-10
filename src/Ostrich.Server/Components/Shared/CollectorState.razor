@@ -1,9 +1,12 @@
 @{
     var (cls, text) = Collector switch
     {
+        { Approval: "pending" } => ("warn", "waiting for approval"),
+        { Approval: "rejected" } => ("bad", "rejected"),
+        { Approval: "waiting" } => ("muted", "not installed yet"),
         { Enabled: false } => ("muted", "disabled"),
         { ReportedAt: null } => ("muted", "not reported yet"),
-        { ReportedAt: { } at } when DateTime.UtcNow - at.ToUniversalTime() > TimeSpan.FromMinutes(5) => ("bad", "no contact"),
+        { ReportedAt: { } at } when DateTime.UtcNow - at.ToUniversalTime() > TimeSpan.FromMinutes(2) => ("bad", "no contact"),
         { State: "running" } => ("good", "running"),
         { State: "degraded" } => ("warn", "degraded"),
         _ => ("bad", Collector.State ?? "unknown"),

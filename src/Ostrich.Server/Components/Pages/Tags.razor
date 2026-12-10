@@ -3,6 +3,7 @@
 @inherits OstrichPage
 @inject ConfigRepository Config
 @inject TagCsv Csv
+@inject HistoryRepository History
 
 <PageTitle>Tags · Ostrich</PageTitle>
 <div class="page-head">
@@ -55,7 +56,7 @@
         <tr>
             <th class="sel"><input type="checkbox" checked="@AllSelected" @onchange="ToggleAll" title="Select page" /></th>
             <th>Name</th><th>Source / address</th><th>Type</th><th>Signal type</th><th>Unit</th><th class="num">Span</th>
-            <th>Logging</th><th class="num">Exc. dev</th><th class="num">Comp. dev</th><th>Heartbeat</th><th></th>
+            <th>Logging</th><th class="num">Exc. dev</th><th class="num">Comp. dev</th><th>Heartbeat</th><th class="num">Last value</th><th></th>
         </tr>
     </thead>
     <tbody>
@@ -73,12 +74,19 @@
                 <td class="num">@t.EffExcDev?.ToString("G4")</td>
                 <td class="num">@t.EffCompDev?.ToString("G4")</td>
                 <td>@Duration.Format(t.EffCompMax)</td>
-                <td class="actions"><button class="link" @onclick="() => Edit(t)">Edit</button></td>
+                <td class="num">
+                    @if (last.TryGetValue(t.TagId, out var lv))
+                    {
+                        <span class="@(lv.Status.IsGood ? "" : lv.Status.IsBad ? "q-bad" : "q-uncertain")" title="@lv.Status.Name">@(lv.Status.IsGood ? lv.Display : lv.ValueDouble is null && lv.ValueLong is null && lv.ValueBool is null && lv.ValueText is null ? lv.Status.Name : $"{lv.Display} ({lv.Status.Name})")</span>
+                        <div class="sub">@lv.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
+                    }
+                </td>
+                <td class="actions"><a class="button small" href="trend?tags=@t.TagId">Trend</a> <button class="link" @onclick="() => Edit(t)">Edit</button></td>
             </tr>
         }
         @if (result.Items.Count == 0 && loaded)
         {
-            <tr><td colspan="12" class="empty">No tags match.</td></tr>
+            <tr><td colspan="13" class="empty">No tags match.</td></tr>
         }
     </tbody>
 </table>
@@ -196,8 +204,13 @@
         loaded = true;
     }
 
-    private async Task LoadPage() =>
+    private Dictionary<int, LastValue> last = [];
+
+    private async Task LoadPage()
+    {
         result = await Config.GetTagsAsync(new TagQuery(Search, SourceId, SignalTypeFilter, AreaFilter, EnabledFilter, PageIndex, PageSize));
+        last = await History.GetLastValuesAsync(result.Items.Select(t => t.TagId).ToList());
+    }
 
     private async Task SetFilter(Action set) { set(); PageIndex = 0; selected.Clear(); await LoadPage(); }
     private async Task Go(int p) { PageIndex = p; await LoadPage(); }
