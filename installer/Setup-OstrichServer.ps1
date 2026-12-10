@@ -177,6 +177,10 @@ try {
   $rule = "Ostrich Server (TCP $WebPort)"
   Get-NetFirewallRule -Group 'Ostrich' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Ostrich Server*' | Remove-NetFirewallRule
   New-NetFirewallRule -DisplayName $rule -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $WebPort -Action Allow -Profile Domain, Private | Out-Null
+  # Many site and test machines sit on a network Windows classes as Public: allow the local subnet there.
+  New-NetFirewallRule -DisplayName "$rule, Public network, local subnet" -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $WebPort `
+    -Action Allow -Profile Public -RemoteAddress LocalSubnet | Out-Null
+  Get-NetConnectionProfile | ForEach-Object { Write-Host "Network '$($_.Name)' ($($_.InterfaceAlias)) is $($_.NetworkCategory)" }
 
   $ok = $false
   for ($i = 0; $i -lt 60 -and -not $ok; $i++) {

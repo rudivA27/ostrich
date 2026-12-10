@@ -22,6 +22,10 @@ or Windows 11 Pro (64-bit). It has two parts:
    network) and create the first administrator. Then approve the collector on the **Collectors**
    page, add a data source, and use **Browse and add tags**. See `docs/phase-1.md`.
 
+Firewall: the installer opens the web port (5080) for Domain and Private networks, and for the
+local subnet only on Public networks. Collectors on another subnet behind a Public network need the
+rule widened, or the server's network set to Private.
+
 Logs: `%ProgramData%\Ostrich\logs`. Settings written by the installer (database connection, port):
 `%ProgramData%\Ostrich\server.json`, readable only by administrators and SYSTEM.
 
