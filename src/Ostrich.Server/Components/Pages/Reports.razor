@@ -1,0 +1,416 @@
+@page "/reports"
+@attribute [Authorize(Roles = Roles.Viewer)]
+@inherits OstrichPage
+@implements IAsyncDisposable
+@using Ostrich.Server.Reporting
+@using System.Globalization
+@inject ConfigRepository Config
+@inject ReportRepository Repo
+@inject NavigationManager Nav
+
+<PageTitle>Reports · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Reports</h1>
+    @if (period is not null && tags.Count > 0)
+    {
+        <a class="button" href="@CsvLink" download>Download CSV</a>
+    }
+</div>
+<StatusBar Error="@Error" Message="@Message" />
+
+<div class="trend-bar">
+    <div class="suggest">
+        <input type="search" placeholder="Add a tag: type part of its name" @bind="query" @bind:event="oninput" @bind:after="Suggest" />
+        @if (suggestions.Count > 0)
+        {
+            <ul>
+                @foreach (var t in suggestions)
+                {
+                    <li @onclick="() => Add(t)"><strong>@t.Name</strong> <span class="muted">@t.Unit @t.Description</span></li>
+                }
+            </ul>
+        }
+    </div>
+    <select @bind="kind" @bind:after="Reload">
+        @foreach (var k in ReportPeriod.Kinds) { <option value="@k.Key">@k.Label</option> }
+    </select>
+    @if (kind == "year")
+    {
+        <input type="number" style="width:6em" @bind="year" @bind:after="Reload" />
+    }
+    else if (kind == "month")
+    {
+        <input type="month" @bind="month" @bind:after="Reload" />
+    }
+    else
+    {
+        <input type="date" @bind="day" @bind:after="Reload" />
+    }
+    <button title="Earlier" @onclick="() => Shift(-1)">◀</button>
+    <button title="Later" @onclick="() => Shift(1)">▶</button>
+    <select @bind="field" @bind:after="Draw" title="Value shown">
+        <option value="main">Total (average if no total)</option>
+        <option value="total">Total</option>
+        <option value="avg">Average</option>
+        <option value="min">Minimum</option>
+        <option value="max">Maximum</option>
+    </select>
+</div>
+
+<div class="trend-tags">
+    @foreach (var t in tags)
+    {
+        <span class="pill">
+            <a href="trend?tags=@t.TagId&range=7d" title="Trend">@t.Name</a>
+            <button title="Remove" @onclick="() => Remove(t)">×</button>
+        </span>
+    }
+</div>
+
+@if (tags.Count == 0)
+{
+    <p class="muted">Choose tags to see their totals and averages per month (year to date), per day (month) or per hour (production day).
+        Totals come from counters, or from rates such as m3/h; averages are time-weighted. Reports read the rollups, so a full year loads instantly.</p>
+}
+else if (period is not null)
+{
+    <h2>@period.Title <span class="muted small">(@site?.TimeZoneId, production day from @site?.DayStart.ToString(@"hh\:mm"))</span></h2>
+    <table class="grid">
+        <thead><tr><th>Tag</th><th>Unit</th><th class="num">Total</th><th class="num">Average</th><th class="num">Minimum</th><th class="num">Maximum</th><th class="num">Coverage</th></tr></thead>
+        <tbody>
+            @foreach (var t in tags)
+            {
+                var s = summary.GetValueOrDefault(t.TagId);
+                <tr>
+                    <td><strong>@t.Name</strong> @if (s?.IsEdited == true) { <span class="pill warn" title="Includes corrected values">corrected</span> } @if (s?.Partial == true) { <span class="pill" title="Includes the current, unfinished day or hour">so far</span> }</td>
+                    <td>@t.Unit</td>
+                    <td class="num">@(t.HasTotal ? $"{Num(s?.Total)} {t.TotalUnit}" : "—")</td>
+                    <td class="num">@Num(s?.Avg)</td>
+                    <td class="num">@Num(s?.Min)</td>
+                    <td class="num">@Num(s?.Max)</td>
+                    <td class="num muted">@Coverage(s)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <div class="trend-bar" style="margin-top:16px">
+        <label class="muted">Chart</label>
+        <select @bind="chartTagId" @bind:after="Draw">
+            @foreach (var t in tags) { <option value="@t.TagId">@t.Name</option> }
+        </select>
+    </div>
+    <div class="chart" style="min-height:270px" @ref="chartEl"></div>
+
+    <table class="grid">
+        <thead>
+            <tr>
+                <th>@(kind == "year" ? "Month" : kind == "month" ? "Day" : "Hour")</th>
+                @foreach (var t in tags) { <th class="num">@t.Name <span class="muted">@FieldLabel(t) @t.UnitFor(FieldFor(t))</span></th> }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var key in keys)
+            {
+                <tr>
+                    <td>
+                        @if (kind == "year")
+                        {
+                            <a href="@Link("month", ProductionMonth(key))">@period.RowLabel(key)</a>
+                        }
+                        else if (kind == "month")
+                        {
+                            <a href="@Link("day", period.ProductionDay(key))">@period.RowLabel(key)</a>
+                        }
+                        else { @period.RowLabel(key) }
+                    </td>
+                    @foreach (var t in tags)
+                    {
+                        var r = cells.GetValueOrDefault((key, t.TagId));
+                        var f = FieldFor(t);
+                        var edited = r?.Edited(f) == true;
+                        <td class="num @(edited ? "edited" : "") @(CanEdit(r) ? "editable" : "")"
+                            title="@(edited ? $"Corrected; calculated value {Num(r!.Calc(f))}" : r?.Partial == true ? "Not finished yet" : CanEdit(r) ? "Click to correct" : "")"
+                            @onclick="() => OpenEditor(t, r)">
+                            @Num(r?.Get(f))@if (edited) { <span class="mark">✎</span> }@if (r?.Partial == true) { <span class="mark muted">…</span> }
+                        </td>
+                    }
+                </tr>
+            }
+            @if (keys.Count == 0) { <tr><td colspan="@(tags.Count + 1)" class="empty">No rollups in this period yet.</td></tr> }
+        </tbody>
+    </table>
+    <p class="hint">✎ corrected by a Rollup editor (the calculated value is kept and shown on hover). … still running.
+        @if (period.RowsEditable && User.IsInRole(Roles.RollupEditor)) { <span>Click a value to correct it. Every correction needs a reason and is kept with its full history.</span> }
+    </p>
+}
+
+<Modal Open="editRow is not null" OpenChanged="_ => editRow = null" Title="@($"Correct {editTag?.Name}")" Wide="true">
+    @if (editRow is not null && editTag is not null && period is not null)
+    {
+        <StatusBar Error="@editError" />
+        <p><strong>@(period.Level == "1h" ? "Hour" : "Production day")</strong> @period.RowLabel(editRow.Bucket) @(period.Level == "1h" ? period.ProductionDay(editRow.Bucket).ToString("d MMM yyyy") : "")
+           <span class="muted">(@period.Local(editRow.Bucket).ToString("yyyy-MM-dd HH:mm") to @period.Local(editRow.BucketEnd).ToString("yyyy-MM-dd HH:mm"))</span></p>
+        <table class="grid">
+            <thead><tr><th>Value</th><th class="num">Calculated</th><th class="num">Reported</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var f in ReportRepository.Fields)
+                {
+                    if (f == "total" && !editTag.HasTotal) continue;
+                    <tr>
+                        <td>@ReportRepository.FieldLabel(f) <span class="muted">@editTag.UnitFor(f)</span></td>
+                        <td class="num">@Num(editRow.Calc(f))</td>
+                        <td class="num">@Num(editRow.Get(f)) @if (editRow.Edited(f)) { <span class="pill warn">corrected</span> }</td>
+                        <td class="actions">
+                            @if (editRow.EditedFields?.Contains(f) == true)
+                            {
+                                <button class="small" disabled="@Busy" @onclick="() => Revert(f)">Back to calculated</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (editRow.HourlyEdits) { <p class="hint">The daily total includes corrected hours. A correction of the day itself overrides them.</p> }
+        <div class="form-grid" style="margin-top:12px">
+            <label>Correct
+                <select @bind="editField">
+                    @foreach (var f in ReportRepository.Fields.Where(f => f != "total" || editTag.HasTotal)) { <option value="@f">@ReportRepository.FieldLabel(f)</option> }
+                </select>
+            </label>
+            <label>New value (@editTag.UnitFor(editField)) <input type="number" step="any" @bind="editValue" /></label>
+            <label style="grid-column: 1 / -1">Reason (kept in the history) <input @bind="editReason" placeholder="e.g. flow meter FT101 out of calibration; value from weighbridge" /></label>
+        </div>
+        <div class="form-actions left">
+            <button class="primary" disabled="@Busy" @onclick="SaveEdit">Save correction</button>
+        </div>
+        <h3>History</h3>
+        <table class="grid">
+            <thead><tr><th>When</th><th>Who</th><th>Value</th><th class="num">Was</th><th class="num">New</th><th class="num">Calculated then</th><th>Reason</th></tr></thead>
+            <tbody>
+                @foreach (var v in versions)
+                {
+                    <tr>
+                        <td class="mono">@v.EditedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                        <td>@v.EditedBy</td>
+                        <td>@ReportRepository.FieldLabel(v.Field) <span class="muted">@(v.Kind == "edit" ? "" : v.Kind == "revert" ? "(reverted)" : "(confirmed)")</span></td>
+                        <td class="num">@Num(v.PrevValue)</td>
+                        <td class="num">@(v.Value is null ? "calculated" : Num(v.Value))</td>
+                        <td class="num muted">@Num(v.CalcValue)</td>
+                        <td>@v.Reason</td>
+                    </tr>
+                }
+                @if (versions.Count == 0) { <tr><td colspan="7" class="empty">Never corrected.</td></tr> }
+            </tbody>
+        </table>
+    }
+</Modal>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tags")] private string? TagsParam { get; set; }
+    [SupplyParameterFromQuery(Name = "period")] private string? PeriodParam { get; set; }
+    [SupplyParameterFromQuery(Name = "date")] private string? DateParam { get; set; }
+
+    private ReportRepository.Site? site;
+    private ReportPeriod? period;
+    private string kind = "year";
+    private int year;
+    private DateTime month = DateTime.Today;
+    private DateOnly day;
+    private string field = "main";
+    private string query = "";
+    private List<Tag> suggestions = [];
+    private List<TagRef> tags = [];
+    private List<DateTime> keys = [];
+    private Dictionary<(DateTime, int), RollupRow> cells = [];
+    private Dictionary<int, RollupRow> summary = [];
+    private int chartTagId;
+    private ElementReference chartEl;
+    private bool drawPending;
+
+    private RollupRow? editRow;
+    private TagRef? editTag;
+    private string editField = "total";
+    private double? editValue;
+    private string editReason = "";
+    private string? editError;
+    private List<EditVersion> versions = [];
+
+    protected override async Task LoadAsync()
+    {
+        site ??= await Repo.GetSiteAsync();
+        if (period is null)
+        {
+            kind = PeriodParam is "year" or "month" or "day" ? PeriodParam : "year";
+            var anchor = DateOnly.TryParse(DateParam, CultureInfo.InvariantCulture, out var d) ? d : ReportPeriod.Today(site);
+            SetAnchor(anchor);
+            if (!string.IsNullOrEmpty(TagsParam))
+            {
+                var ids = TagsParam.Split(',').Select(s => int.TryParse(s, out var i) ? i : 0).Where(i => i > 0).Distinct().Take(12).ToList();
+                tags = await Repo.GetTagRefsAsync(ids);
+                chartTagId = tags.FirstOrDefault()?.TagId ?? 0;
+            }
+        }
+        await LoadRows();
+    }
+
+    private void SetAnchor(DateOnly anchor)
+    {
+        year = anchor.Year;
+        month = new DateTime(anchor.Year, anchor.Month, 1);
+        day = anchor;
+    }
+
+    private DateOnly Anchor() => kind switch
+    {
+        "year" => new DateOnly(Math.Clamp(year, 2000, 2100), 1, 1),
+        "month" => new DateOnly(month.Year, month.Month, 1),
+        _ => day,
+    };
+
+    private async Task LoadRows()
+    {
+        period = new ReportPeriod(kind, Anchor(), site!);
+        keys = [];
+        cells = [];
+        summary = [];
+        if (tags.Count == 0) return;
+        var rows = await Repo.GetRowsAsync(tags.Select(t => t.TagId).ToList(), period.Level, period.FromUtc, period.ToUtc);
+        foreach (var g in rows.GroupBy(r => (period.RowKey(r.Bucket), r.TagId)))
+            cells[g.Key] = kind == "year" ? ReportRepository.Combine(g) : g.First();
+        keys = cells.Keys.Select(k => k.Item1).Distinct().Order().ToList();
+        foreach (var g in rows.GroupBy(r => r.TagId)) summary[g.Key] = ReportRepository.Combine(g);
+        drawPending = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (drawPending)
+        {
+            drawPending = false;
+            await Draw();
+        }
+    }
+
+    private async Task Draw()
+    {
+        if (period is null) return;
+        var t = tags.FirstOrDefault(x => x.TagId == chartTagId) ?? tags.FirstOrDefault();
+        if (t is null) { await JS.InvokeVoidAsync("ostrichReports.dispose", chartEl); return; }
+        var f = FieldFor(t);
+        await JS.InvokeVoidAsync("ostrichReports.bars", chartEl, new
+        {
+            labels = keys.Select(k => kind == "year" ? k.ToString("MMM", CultureInfo.InvariantCulture) : kind == "month" ? period.ProductionDay(k).Day.ToString() : period.Local(k).ToString("HH")).ToArray(),
+            values = keys.Select(k => cells.GetValueOrDefault((k, t.TagId))?.Get(f)).ToArray(),
+            edited = keys.Select(k => cells.GetValueOrDefault((k, t.TagId))?.Edited(f) == true).ToArray(),
+            unit = t.UnitFor(f),
+            title = $"{t.Name} {FieldLabel(t)}",
+        });
+    }
+
+    private string FieldFor(TagRef t) => field == "main" ? (t.HasTotal ? "total" : "avg") : field;
+
+    private string FieldLabel(TagRef t) => ReportRepository.FieldLabel(FieldFor(t)).ToLowerInvariant();
+
+    private static string Num(double? v) => v is not { } d || double.IsNaN(d) ? "—"
+        : d.ToString(Math.Abs(d) >= 1000 ? "N0" : Math.Abs(d) >= 10 ? "N1" : "0.###", CultureInfo.CurrentCulture);
+
+    private string Coverage(RollupRow? s)
+    {
+        if (s is null || period is null) return "—";
+        var span = ((s.Partial ? DateTime.UtcNow : period.ToUtc) - period.FromUtc).TotalSeconds;
+        return span <= 0 ? "—" : $"{Math.Min(100, s.GoodSeconds / span * 100):0.#}%";
+    }
+
+    private DateOnly ProductionMonth(DateTime key) => new(key.Year, key.Month, 1);
+
+    private string Link(string k, DateOnly d) => $"reports?tags={string.Join(',', tags.Select(t => t.TagId))}&period={k}&date={d:yyyy-MM-dd}";
+
+    private string CsvLink => period is null ? "" :
+        $"export/report.csv?tags={string.Join(',', tags.Select(t => t.TagId))}&period={kind}&date={period.Anchor:yyyy-MM-dd}";
+
+    private bool CanEdit(RollupRow? r) => r is { Partial: false } && period?.RowsEditable == true && User.IsInRole(Roles.RollupEditor);
+
+    private async Task Suggest()
+    {
+        if (query.Trim().Length < 1) { suggestions = []; return; }
+        var page = await Config.GetTagsAsync(new TagQuery(query, PageSize: 15));
+        suggestions = page.Items.Where(t => t.DataType != "string" && tags.All(x => x.TagId != t.TagId)).ToList();
+    }
+
+    private async Task Add(Tag t)
+    {
+        if (tags.Count >= 12) { Error = "A report shows at most 12 tags."; return; }
+        tags.AddRange(await Repo.GetTagRefsAsync([t.TagId]));
+        if (chartTagId == 0) chartTagId = t.TagId;
+        query = "";
+        suggestions = [];
+        await Reload();
+    }
+
+    private async Task Remove(TagRef t)
+    {
+        tags.Remove(t);
+        if (chartTagId == t.TagId) chartTagId = tags.FirstOrDefault()?.TagId ?? 0;
+        await Reload();
+    }
+
+    private async Task Shift(int n)
+    {
+        SetAnchor(new ReportPeriod(kind, Anchor(), site!).Shift(n).Anchor);
+        await Reload();
+    }
+
+    private async Task Reload()
+    {
+        Error = null;
+        await LoadRows();
+        Nav.NavigateTo(Link(kind, period!.Anchor), forceLoad: false, replace: true);
+    }
+
+    private async Task OpenEditor(TagRef t, RollupRow? r)
+    {
+        if (!CanEdit(r)) return;
+        editTag = t;
+        editRow = r;
+        editField = FieldFor(t);
+        editValue = r!.Get(editField);
+        editReason = "";
+        editError = null;
+        versions = await Repo.GetVersionsAsync(t.TagId, period!.Level, r.Bucket);
+    }
+
+    private Task SaveEdit() => Change("edit", editField, editValue);
+
+    private Task Revert(string f) => Change("revert", f, null);
+
+    private async Task Change(string what, string f, double? value)
+    {
+        editError = null;
+        Busy = true;
+        try
+        {
+            await Repo.AddEditAsync(Actor, editTag!.TagId, period!.Level, editRow!.Bucket, f, value, what, editReason);
+            var bucket = editRow.Bucket;
+            var t = editTag;
+            await LoadRows();
+            editRow = cells.Values.FirstOrDefault(c => c.TagId == t.TagId && c.Bucket == bucket);
+            versions = await Repo.GetVersionsAsync(t.TagId, period.Level, bucket);
+            editReason = "";
+            Message = what == "revert" ? $"{t.Name}: {ReportRepository.FieldLabel(f).ToLowerInvariant()} is back to the calculated value." : $"{t.Name}: correction saved.";
+        }
+        catch (Exception ex)
+        {
+            editError = DbErrors.Describe(ex);
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await JS.InvokeVoidAsync("ostrichReports.dispose", chartEl); } catch { /* circuit gone */ }
+    }
+}

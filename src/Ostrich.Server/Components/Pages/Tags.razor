@@ -126,6 +126,15 @@
                 <label>Span low <InputNumber @bind-Value="editing.SpanLo" step="any" /></label>
                 <label>Span high <InputNumber @bind-Value="editing.SpanHi" step="any" /></label>
                 <label>Sample interval (ms) <InputNumber @bind-Value="editing.SampleMs" /></label>
+                <label>Totals: rate is per
+                    <select value="@(editing.RatePeriod?.TotalSeconds.ToString() ?? "")" @onchange="e => editing.RatePeriod = double.TryParse(e.Value?.ToString(), out var s) ? TimeSpan.FromSeconds(s) : null">
+                        <option value="">From the unit (m3/h = per hour; none = no total)</option>
+                        <option value="1">second</option>
+                        <option value="60">minute</option>
+                        <option value="3600">hour</option>
+                        <option value="86400">day</option>
+                    </select>
+                </label>
                 <div class="checks">
                     <label class="check"><InputCheckbox @bind-Value="editing.IsCounter" /> Counter / totaliser</label>
                     <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>

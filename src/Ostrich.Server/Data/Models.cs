@@ -94,6 +94,8 @@ public sealed class Tag
     public TimeSpan? CompMax { get; set; }
     public bool? Step { get; set; }
     public bool IsCounter { get; set; }
+    /// <summary>Time unit of a rate, for totals (1 hour for m3/h). Null = from the unit text.</summary>
+    public TimeSpan? RatePeriod { get; set; }
     public string? Area { get; set; }
     public bool Enabled { get; set; } = true;
     public DateTime UpdatedAt { get; set; }

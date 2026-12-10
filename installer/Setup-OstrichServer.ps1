@@ -7,7 +7,8 @@
   1. Installs PostgreSQL 17 (EDB installer) if it is not installed yet.
   2. Adds TimescaleDB (bundled with the installer) and tunes PostgreSQL for historian ingest.
   3. Creates or upgrades the 'ostrich' database, and the 'ostrich_app' login the server uses.
-  4. Writes %ProgramData%\Ostrich\server.json and installs the "Ostrich Server" Windows service.
+  4. Prepares PostgreSQL for backups (replication login, WAL archiving, WAL summaries).
+  5. Writes %ProgramData%\Ostrich\server.json and installs the "Ostrich Server" and "Ostrich Backup" Windows services.
   5. Opens the web port in Windows Firewall and waits for the server to answer.
 
   The PostgreSQL superuser password comes from the OSTRICH_PG_PASSWORD environment variable.
@@ -151,6 +152,63 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Database migration failed (see the output above).' }
   Remove-Item Env:\OSTRICH_APP_PASSWORD
 
+  # 3b. Backups: replication login, WAL archiving and summaries ------------------
+  # PostgreSQL copies each finished WAL file to a local spool through archive_command; the
+  # Ostrich Backup service ships the spool to the backup drive. Until backups are turned on in
+  # the web interface the archive command keeps nothing.
+  Write-Host 'Preparing PostgreSQL for backups...'
+  $backupJson = Join-Path $dataDir 'backup.json'
+  $backupPassword = $null
+  if (Test-Path $backupJson) {
+    try { $backupPassword = (Get-Content $backupJson -Raw | ConvertFrom-Json).replicationPassword } catch { }
+  }
+  if (-not $backupPassword) {
+    $chars = [char[]]'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $backupPassword = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+  }
+  $exists = Invoke-Psql "SELECT 1 FROM pg_roles WHERE rolname = 'ostrich_backup'"
+  $verb = if ($exists -eq '1') { 'ALTER' } else { 'CREATE' }
+  Invoke-Psql "$verb ROLE ostrich_backup LOGIN REPLICATION PASSWORD '$backupPassword'" | Out-Null
+  Invoke-Psql "GRANT pg_read_all_data TO ostrich_backup" | Out-Null
+  ([ordered]@{
+    pgBin = "$PgRoot\bin"; pgHost = 'localhost'; pgPort = $PgPort
+    replicationUser = 'ostrich_backup'; replicationPassword = $backupPassword
+  }) | ConvertTo-Json | Set-Content -Path $backupJson -Encoding UTF8
+  & icacls.exe $backupJson /inheritance:r /grant:r 'SYSTEM:(F)' '*S-1-5-32-544:(F)' | Out-Null
+
+  # pg_basebackup connects over a replication connection from this machine.
+  $hba = Join-Path (Invoke-Psql 'SHOW data_directory') 'pg_hba.conf'
+  $hbaText = Get-Content $hba -Raw
+  if ($hbaText -notmatch '(?m)^\s*host\s+replication\s+(all|ostrich_backup)\s+127\.0\.0\.1/32') {
+    Add-Content -Path $hba -Value "`r`n# Ostrich Backup service`r`nhost    replication     ostrich_backup  127.0.0.1/32            scram-sha-256`r`nhost    replication     ostrich_backup  ::1/128                 scram-sha-256"
+  }
+
+  # The spool must be writable by PostgreSQL's service account, which runs archive_command.
+  $spool = Join-Path $dataDir 'wal-spool'
+  New-Item -ItemType Directory -Force -Path $spool | Out-Null
+  $pgAccount = (Get-CimInstance Win32_Service -Filter "Name='$($service.Name)'").StartName
+  if (-not $pgAccount) { $pgAccount = 'NT AUTHORITY\NetworkService' }
+  & icacls.exe $spool /grant "$($pgAccount):(OI)(CI)M" | Out-Null
+  Write-Host "WAL spool $spool (writable by $pgAccount)"
+
+  $exe = Join-Path $InstallDir 'backup\ostrich-backup.exe'
+  # Skips quietly if Ostrich is uninstalled, so PostgreSQL never stalls on a missing program.
+  $archiveCommand = "if not exist `"$exe`" (exit /b 0) else (`"$exe`" archive-wal `"%p`" `"%f`")"
+  $needRestart = (Invoke-Psql 'SHOW archive_mode') -ne 'on'
+  foreach ($kv in @(@('archive_mode', 'on'), @('archive_timeout', '60s'), @('summarize_wal', 'on'), @('wal_level', 'replica'))) {
+    Invoke-Psql "ALTER SYSTEM SET $($kv[0]) = '$($kv[1])'" | Out-Null
+  }
+  Invoke-Psql ("ALTER SYSTEM SET archive_command = '" + $archiveCommand.Replace("'", "''") + "'") | Out-Null
+  if ($needRestart) {
+    Write-Host 'Restarting PostgreSQL to turn on WAL archiving...'
+    Restart-Service $service.Name -Force
+    Start-Sleep -Seconds 3
+  } else {
+    Invoke-Psql 'SELECT pg_reload_conf()' | Out-Null
+  }
+
   # 4. Configuration file and Windows service ------------------------------------
   $config = [ordered]@{
     Urls = "http://*:$WebPort"
@@ -172,6 +230,20 @@ try {
   }
   & sc.exe failure $svcName reset= 86400 actions= restart/5000/restart/10000/restart/60000 | Out-Null
   Start-Service $svcName
+
+  # 4b. Backup service ----------------------------------------------------------
+  $bkName = 'OstrichBackup'
+  $bkExe = Join-Path $InstallDir 'backup\ostrich-backup.exe'
+  if (Get-Service $bkName -ErrorAction SilentlyContinue) {
+    Stop-Service $bkName -Force -ErrorAction SilentlyContinue
+    & sc.exe config $bkName binPath= "`"$bkExe`"" start= delayed-auto depend= $($service.Name) | Out-Null
+  } else {
+    New-Service -Name $bkName -BinaryPathName "`"$bkExe`"" -DisplayName 'Ostrich Backup' -StartupType Automatic `
+      -Description 'Ostrich historian: scheduled database backups and write-ahead log archiving to a backup drive or share.' -DependsOn $service.Name | Out-Null
+    & sc.exe config $bkName start= delayed-auto | Out-Null
+  }
+  & sc.exe failure $bkName reset= 86400 actions= restart/10000/restart/30000/restart/60000 | Out-Null
+  Start-Service $bkName
 
   # 5. Firewall and health check -------------------------------------------------
   $rule = "Ostrich Server (TCP $WebPort)"

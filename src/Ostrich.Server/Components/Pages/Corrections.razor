@@ -1,0 +1,149 @@
+@page "/corrections"
+@attribute [Authorize(Roles = Roles.Viewer)]
+@inherits OstrichPage
+@using Ostrich.Server.Reporting
+@using System.Globalization
+@inject ReportRepository Reports
+@inject ConfigRepository Config
+
+<PageTitle>Rollups and corrections · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Rollups and corrections</h1>
+    <a class="button" href="export/edits.csv" download>Download correction history (CSV)</a>
+</div>
+<p class="muted">Rollups (per minute, hour and production day) are calculated from the raw values, which are never changed.
+    Rollup editors can correct hourly and daily values on the <a href="reports">Reports</a> page; every correction is a new version with who, when and why.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+@if (status is not null)
+{
+    <div class="cards">
+        @foreach (var l in status.Levels)
+        {
+            var lag = l.DoneUntil is { } d ? DateTime.UtcNow - d : (TimeSpan?)null;
+            <div class="card @(l.LastError is not null ? "bad" : lag > Expected(l.Level) ? "warn" : "good")">
+                <h3>@LevelName(l.Level)</h3>
+                <div class="big">@(l.DoneUntil is { } du ? site is null ? du.ToLocalTime().ToString("d MMM HH:mm") : Local(du).ToString("d MMM HH:mm") : "not started")</div>
+                <div class="muted small">calculated up to</div>
+                @if (l.LastError is not null) { <div class="small">@l.LastError</div> }
+            </div>
+        }
+        <div class="card @(status.DirtyHours > 0 ? "warn" : "good")">
+            <h3>Waiting for recalculation</h3>
+            <div class="big">@status.DirtyHours.ToString("N0")</div>
+            <div class="muted small">tag-hours with late or changed data</div>
+        </div>
+    </div>
+}
+
+<h2>Corrections to review <span class="muted">(@review.Count)</span></h2>
+<p class="muted">The calculated value under these corrections changed after they were made (late data from a collector's buffer, or changed tag settings). The correction still applies; keep it or go back to the calculated value.</p>
+<table class="grid">
+    <thead><tr><th>Tag</th><th>Period</th><th>Value</th><th class="num">Corrected to</th><th class="num">Calculated then</th><th class="num">Calculated now</th><th>By</th><th>Reason</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var r in review)
+        {
+            <tr>
+                <td>@r.Tag</td>
+                <td class="mono">@BucketText(r.Level, r.Bucket)</td>
+                <td>@ReportRepository.FieldLabel(r.Field)</td>
+                <td class="num">@Num(r.Value) @r.Unit</td>
+                <td class="num">@Num(r.CalcValueThen)</td>
+                <td class="num">@Num(r.CalcValueNow)</td>
+                <td>@r.EditedBy</td>
+                <td>@r.Reason</td>
+                <td class="actions">
+                    @if (User.IsInRole(Roles.RollupEditor))
+                    {
+                        <button class="small" disabled="@Busy" @onclick="() => Keep(r)">Keep</button>
+                        <button class="small" disabled="@Busy" @onclick="() => Revert(r)">Use calculated</button>
+                    }
+                </td>
+            </tr>
+        }
+        @if (review.Count == 0) { <tr><td colspan="9" class="empty">Nothing to review.</td></tr> }
+    </tbody>
+</table>
+
+<h2>Correction history</h2>
+<div class="trend-bar"><input type="search" placeholder="Search tag, user or reason" @bind="search" @bind:event="oninput" @bind:after="LoadAsync" /></div>
+<table class="grid">
+    <thead><tr><th>When</th><th>Who</th><th>Tag</th><th>Period</th><th>Value</th><th class="num">Was</th><th class="num">New</th><th class="num">Calculated</th><th>Reason</th></tr></thead>
+    <tbody>
+        @foreach (var e in edits)
+        {
+            <tr>
+                <td class="mono">@e.EditedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                <td>@e.EditedBy</td>
+                <td>@e.Tag</td>
+                <td class="mono">@BucketText(e.Level, e.Bucket)</td>
+                <td>@ReportRepository.FieldLabel(e.Field) @if (e.Kind != "edit") { <span class="muted">(@(e.Kind == "revert" ? "reverted" : "kept"))</span> }</td>
+                <td class="num">@Num(e.PrevValue)</td>
+                <td class="num">@(e.Value is null ? "calculated" : Num(e.Value))</td>
+                <td class="num muted">@Num(e.CalcValue)</td>
+                <td>@e.Reason</td>
+            </tr>
+        }
+        @if (edits.Count == 0) { <tr><td colspan="9" class="empty">No corrections yet.</td></tr> }
+    </tbody>
+</table>
+
+<AuthorizeView Roles="@Roles.Engineer">
+    <h2>Recalculate rollups</h2>
+    <p class="muted">Rollups recalculate on their own when late data arrives or a tag's counter, step or rate setting changes. Use this after bulk changes.
+        Corrections are kept and re-applied on top.</p>
+    <div class="form-grid narrow">
+        <label>From (local date) <input type="date" @bind="recalcFrom" /></label>
+        <label>Tags (name pattern, blank = all tags) <input @bind="recalcPattern" placeholder="e.g. Line1.*" /></label>
+    </div>
+    <div class="form-actions left"><button disabled="@Busy" @onclick="Recalculate">Recalculate</button></div>
+</AuthorizeView>
+
+@code {
+    private RollupStatus? status;
+    private ReportRepository.Site? site;
+    private List<ReviewItem> review = [];
+    private List<EditVersion> edits = [];
+    private string search = "";
+    private DateOnly recalcFrom = DateOnly.FromDateTime(DateTime.Today.AddDays(-7));
+    private string recalcPattern = "";
+
+    protected override async Task LoadAsync()
+    {
+        site ??= await Reports.GetSiteAsync();
+        status = await Reports.GetStatusAsync();
+        review = await Reports.GetReviewAsync();
+        edits = await Reports.GetRecentEditsAsync(search, null, null, 300);
+    }
+
+    private DateTime Local(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), site!.Zone);
+
+    private string BucketText(string level, DateTime bucket) => site is null ? bucket.ToString("u")
+        : level == "1d" ? "day " + DateOnly.FromDateTime(Local(bucket) - site.DayStart).ToString("yyyy-MM-dd")
+        : "hour " + Local(bucket).ToString("yyyy-MM-dd HH:mm");
+
+    private static string LevelName(string l) => l switch { "1m" => "Minute rollups", "1h" => "Hourly rollups", _ => "Daily rollups" };
+
+    private static TimeSpan Expected(string l) => l switch { "1m" => TimeSpan.FromMinutes(5), "1h" => TimeSpan.FromHours(2), _ => TimeSpan.FromDays(2) };
+
+    private static string Num(double? v) => v is { } d ? d.ToString(Math.Abs(d) >= 1000 ? "N0" : "0.###", CultureInfo.CurrentCulture) : "—";
+
+    private Task Keep(ReviewItem r) => RunAsync(() => Reports.AddEditAsync(Actor, r.TagId, r.Level, r.Bucket, r.Field, r.Value, "confirm",
+        $"Kept after recalculation (calculated value changed from {Num(r.CalcValueThen)} to {Num(r.CalcValueNow)})"), "Correction kept.");
+
+    private Task Revert(ReviewItem r) => RunAsync(() => Reports.AddEditAsync(Actor, r.TagId, r.Level, r.Bucket, r.Field, null, "revert",
+        $"Back to the calculated value after recalculation ({Num(r.CalcValueNow)})"), "Back to the calculated value.");
+
+    private Task Recalculate() => RunAsync(async () =>
+    {
+        var from = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(recalcFrom.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), site!.Zone);
+        List<int>? ids = null;
+        if (!string.IsNullOrWhiteSpace(recalcPattern))
+        {
+            var page = await Config.GetTagsAsync(new TagQuery(recalcPattern.Replace("*", ""), PageSize: 100_000));
+            ids = page.Items.Select(t => t.TagId).ToList();
+            if (ids.Count == 0) throw new ValidationException("No tags match that name.");
+        }
+        await Reports.RecalculateAsync(Actor, ids, from);
+    }, "Recalculation started. Progress shows above.");
+}

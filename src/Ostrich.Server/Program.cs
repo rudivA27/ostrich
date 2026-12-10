@@ -10,6 +10,7 @@ using Ostrich.Server.Auth;
 using Ostrich.Server.Collection;
 using Ostrich.Server.Components;
 using Ostrich.Server.Data;
+using Ostrich.Server.Reporting;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseWindowsService(o => o.ServiceName = "Ostrich Server");
@@ -39,6 +40,13 @@ builder.Services.AddSingleton<CollectorRegistry>();
 builder.Services.AddSingleton<ValueWriter>();
 builder.Services.AddSingleton<CommandBroker>();
 builder.Services.AddSingleton<HistoryRepository>();
+builder.Services.AddSingleton<ReportRepository>();
+builder.Services.AddSingleton<ApiKeyStore>();
+builder.Services.AddSingleton<SqlLoginStore>();
+builder.Services.AddSingleton<BackupRepository>();
+builder.Services.AddSingleton<RollupService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RollupService>());
+builder.Services.AddOpenApi("v1");
 builder.Services.AddRequestDecompression();
 Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -59,7 +67,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         o.ExpireTimeSpan = TimeSpan.FromHours(12);
         o.SlidingExpiration = true;
         o.Events.OnValidatePrincipal = UserPrincipal.ValidateAsync;
-    });
+        // API calls get 401/403 instead of a redirect to the sign-in page.
+        o.Events.OnRedirectToLogin = ctx => RedirectOrStatus(ctx, 401);
+        o.Events.OnRedirectToAccessDenied = ctx => RedirectOrStatus(ctx, 403);
+    })
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, ApiKeyHandler>(ApiKeyHandler.SchemeName, null);
 builder.Services.AddAuthorization();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -67,7 +79,8 @@ builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 var app = builder.Build();
 
 if (!app.Environment.IsDevelopment()) app.UseExceptionHandler("/error", createScopeForErrors: true);
-app.UseStatusCodePagesWithReExecute("/not-found");
+// Friendly error pages for people; plain status codes for API clients.
+app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api"), a => a.UseStatusCodePagesWithReExecute("/not-found"));
 app.UseRequestDecompression();
 app.UseMiddleware<FirstRunMiddleware>();
 app.UseAuthentication();
@@ -105,10 +118,25 @@ app.MapGet("/export/tags-template.csv", () =>
 
 app.MapCollectorApi();
 app.MapHistoryApi();
+app.MapApiV1();
+app.MapReportExports();
+app.MapOpenApi("/api/{documentName}/openapi.json");
 
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 
 app.Logger.LogInformation("Ostrich Server {Version} starting; data directory {DataDir}", ServerPaths.Version, dataDir);
+await SiteDefaults.ApplyAsync(app.Services.GetRequiredService<NpgsqlDataSource>(), app.Logger);
 app.Run();
+
+static Task RedirectOrStatus(Microsoft.AspNetCore.Authentication.RedirectContext<CookieAuthenticationOptions> ctx, int status)
+{
+    if (ctx.Request.Path.StartsWithSegments("/api"))
+    {
+        ctx.Response.StatusCode = status;
+        return Task.CompletedTask;
+    }
+    ctx.Response.Redirect(ctx.RedirectUri);
+    return Task.CompletedTask;
+}
 
 public partial class Program;

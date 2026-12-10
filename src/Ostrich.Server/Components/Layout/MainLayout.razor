@@ -9,6 +9,8 @@
         <nav>
             <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
             <NavLink href="trend">Trend</NavLink>
+            <NavLink href="reports">Reports</NavLink>
+            <NavLink href="corrections">Rollups and corrections</NavLink>
             <AuthorizeView Roles="@Roles.Engineer">
                 <div class="nav-group">Data collection</div>
                 <NavLink href="collectors">Collectors</NavLink>
@@ -19,6 +21,8 @@
             <AuthorizeView Roles="@Roles.Administrator">
                 <div class="nav-group">Administration</div>
                 <NavLink href="users">Users and roles</NavLink>
+                <NavLink href="backups">Backups</NavLink>
+                <NavLink href="api-keys">API keys</NavLink>
                 <NavLink href="settings">Site settings</NavLink>
                 <NavLink href="audit">Audit log</NavLink>
             </AuthorizeView>

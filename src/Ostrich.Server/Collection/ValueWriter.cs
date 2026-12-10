@@ -23,9 +23,23 @@ public sealed class ValueWriter(NpgsqlDataSource dataSource, ILogger<ValueWriter
         if (numeric.Count > 0)
         {
             await using var cmd = new NpgsqlCommand(@"
-                INSERT INTO ostrich.tag_value (tag_id, ts, value_double, value_long, value_bool, quality, server_ts)
-                SELECT * FROM unnest(@tag, @ts, @d, @l, @b, @q, @sts)
-                ON CONFLICT DO NOTHING", conn, tx);
+                WITH ins AS (
+                  INSERT INTO ostrich.tag_value (tag_id, ts, value_double, value_long, value_bool, quality, server_ts)
+                  SELECT * FROM unnest(@tag, @ts, @d, @l, @b, @q, @sts)
+                  ON CONFLICT DO NOTHING
+                  RETURNING tag_id, ts),
+                -- Late values (from a collector's buffer) change rollups already calculated: mark them.
+                late AS (
+                  INSERT INTO ostrich.rollup_dirty (tag_id, hour)
+                  SELECT DISTINCT i.tag_id, h
+                  FROM ins i
+                  CROSS JOIN ostrich.rollup_state s
+                  CROSS JOIN LATERAL generate_series(ostrich.bucket_of(i.ts, interval '1 hour', ostrich.site_tz()) - interval '1 hour',
+                                                     ostrich.bucket_of(i.ts, interval '1 hour', ostrich.site_tz()) + interval '1 hour',
+                                                     interval '1 hour') h
+                  WHERE s.level = '1m' AND i.ts < s.done_until AND h < s.done_until
+                  ON CONFLICT DO NOTHING)
+                SELECT count(*) FROM ins", conn, tx);
             cmd.Parameters.Add(new NpgsqlParameter<int[]>("tag", numeric.Select(v => v.TagId).ToArray()));
             cmd.Parameters.Add(new NpgsqlParameter<DateTime[]>("ts", numeric.Select(v => v.Timestamp.UtcDateTime).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz });
             cmd.Parameters.Add(new NpgsqlParameter<double?[]>("d", numeric.Select(v => v.Double).ToArray()));
@@ -33,7 +47,7 @@ public sealed class ValueWriter(NpgsqlDataSource dataSource, ILogger<ValueWriter
             cmd.Parameters.Add(new NpgsqlParameter<bool?[]>("b", numeric.Select(v => v.Bool).ToArray()));
             cmd.Parameters.Add(new NpgsqlParameter<int[]>("q", numeric.Select(v => v.Quality.ToDatabase()).ToArray()));
             cmd.Parameters.Add(new NpgsqlParameter<DateTime?[]>("sts", numeric.Select(v => v.ServerTimestamp?.UtcDateTime).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.TimestampTz });
-            written += await cmd.ExecuteNonQueryAsync(ct);
+            written += Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         }
         if (text.Count > 0)
         {

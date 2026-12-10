@@ -2,10 +2,15 @@
 @attribute [Authorize]
 @inherits OstrichPage
 @inject ConfigRepository Config
+@inject Ostrich.Server.Reporting.BackupRepository Backups
 
 <PageTitle>Overview · Ostrich</PageTitle>
 <h1>@(o?.SiteName ?? "Overview")</h1>
 <StatusBar Error="@Error" />
+@foreach (var i in issues)
+{
+    <div class="alert @(i.Severity == "bad" ? "error" : "warn")"><p>@i.Text <a href="@i.Link">Details</a></p></div>
+}
 
 @if (o is not null)
 {
@@ -89,6 +94,7 @@ else if (Error is null)
 @code {
     private Overview? o;
     private List<Collector> collectors = [];
+    private List<Ostrich.Server.Reporting.HealthIssue> issues = [];
     private bool overLimit => o is { LicenceLimit: { } l } && o.EnabledTags > l;
 
     protected override async Task LoadAsync()
@@ -97,6 +103,9 @@ else if (Error is null)
         {
             o = await Config.GetOverviewAsync();
             collectors = await Config.GetCollectorsAsync();
+            // Backup problems matter to administrators; rollup problems to everyone who reads reports.
+            issues = (await Backups.GetIssuesAsync())
+                .Where(i => User.IsInRole(Roles.Administrator) || i.Link != "backups").ToList();
         }
         catch (Exception ex) { Error = "Cannot read the database: " + DbErrors.Describe(ex); }
     }
