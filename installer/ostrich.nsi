@@ -69,6 +69,8 @@ Var hPort
 Var PgRoot
 Var ServerUrl
 Var hServerUrl
+Var SqlClients
+Var hSqlClients
 
 Section "-Stop running services"
   SetOutPath "$INSTDIR"
@@ -87,6 +89,7 @@ Section "Ostrich Server (database + configuration web interface)" SecServer
   File "${STAGE}\setup\timescaledb.zip"
   File "${STAGE}\setup\timescaledb.version"
   File "Setup-OstrichServer.ps1"
+  File "Set-OstrichSqlAccess.ps1"
 
   DetailPrint "Setting up PostgreSQL, TimescaleDB, the Ostrich database and the Ostrich Server service..."
   DetailPrint "(Installing PostgreSQL can take several minutes. Log: $COMMONPROGRAMDATA\Ostrich\logs)"
@@ -96,7 +99,11 @@ Section "Ostrich Server (database + configuration web interface)" SecServer
   ${Else}
     StrCpy $1 '-PostgresInstaller "$PgInstaller"'
   ${EndIf}
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\Setup-OstrichServer.ps1" -InstallDir "$INSTDIR" -WebPort $WebPort -PgRoot "$PgRoot" $1'
+  StrCpy $2 $SqlClients
+  ${If} $2 == ""
+    StrCpy $2 "none"
+  ${EndIf}
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\Setup-OstrichServer.ps1" -InstallDir "$INSTDIR" -WebPort $WebPort -PgRoot "$PgRoot" -SqlClients "$2" $1'
   Pop $0
   System::Call 'Kernel32::SetEnvironmentVariable(t "OSTRICH_PG_PASSWORD", p 0)i'
   ${If} $0 != "0"
@@ -107,6 +114,7 @@ Section "Ostrich Server (database + configuration web interface)" SecServer
   CreateDirectory "$SMPROGRAMS\Ostrich"
   WriteINIStr "$SMPROGRAMS\Ostrich\Ostrich configuration.url" "InternetShortcut" "URL" "http://localhost:$WebPort/"
   WriteRegStr HKLM "Software\Ostrich" "WebPort" "$WebPort"
+  WriteRegStr HKLM "Software\Ostrich" "SqlClients" "$SqlClients"
 SectionEnd
 
 Section "Ostrich Collector (on SCADA / OPC UA servers)" SecCollector
@@ -175,6 +183,7 @@ Function .onInit
 
   ; Unattended install: OstrichSetup.exe /S /PGPASSWORD=... [/PGINSTALLER=url-or-path] [/PGROOT=dir] [/WEBPORT=5080]
   ;   [/COLLECTORONLY /SERVERURL=http://site-server:5080/] [/SIMULATOR]
+  ;   [/SQLCLIENTS="192.168.2.0/24,10.0.0.5"]  (quote the value: it contains slashes; "none" turns remote SQL off)
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/PGPASSWORD=" $0
@@ -205,6 +214,15 @@ Function .onInit
   ${GetOptions} $R0 "/SIMULATOR" $0
   ${IfNot} ${Errors}
     !insertmacro SelectSection ${SecSim}
+  ${EndIf}
+  ReadRegStr $SqlClients HKLM "Software\Ostrich" "SqlClients"
+  ClearErrors
+  ${GetOptions} $R0 "/SQLCLIENTS=" $0
+  ${IfNot} ${Errors}
+    StrCpy $SqlClients $0
+  ${EndIf}
+  ${If} $SqlClients == "none"
+    StrCpy $SqlClients ""
   ${EndIf}
   ReadRegStr $ServerUrl HKLM "Software\Ostrich" "ServerUrl"
   ClearErrors
@@ -250,10 +268,14 @@ Function DatabasePage
     ${NSD_OnClick} $0 BrowseInstaller
   ${EndIf}
 
-  ${NSD_CreateLabel} 0 104u 60% 10u "Web interface port (http):"
+  ${NSD_CreateLabel} 0 104u 30% 10u "Web interface port (http):"
   Pop $0
   ${NSD_CreateNumber} 0 116u 20% 12u "$WebPort"
   Pop $hPort
+  ${NSD_CreateLabel} 32% 98u 68% 18u "SQL clients on other PCs (Ignition, Power BI): IP addresses or subnets, comma separated. Empty = none."
+  Pop $0
+  ${NSD_CreateText} 32% 116u 68% 12u "$SqlClients"
+  Pop $hSqlClients
   nsDialogs::Show
 FunctionEnd
 
@@ -303,6 +325,7 @@ FunctionEnd
 Function DatabasePageLeave
   ${NSD_GetText} $hPassword $PgPassword
   ${NSD_GetText} $hPort $WebPort
+  ${NSD_GetText} $hSqlClients $SqlClients
   ${If} $hInstaller != ""
     ${NSD_GetText} $hInstaller $PgInstaller
   ${EndIf}
@@ -321,6 +344,14 @@ Function DatabasePageLeave
       MessageBox MB_ICONEXCLAMATION "The password cannot contain double quotes."
       Abort
     ${EndIf}
+  ${EndIf}
+  Push $SqlClients
+  Push '"'
+  Call StrContains
+  Pop $0
+  ${If} $0 == "1"
+    MessageBox MB_ICONEXCLAMATION "SQL clients: enter IP addresses or subnets such as 192.168.2.0/24, without quotes."
+    Abort
   ${EndIf}
   ${If} $WebPort < 1
   ${OrIf} $WebPort > 65535

@@ -91,7 +91,7 @@ Formulas are parsed by the Ostrich server; formula text never reaches SQL. Histo
 
 Account page > *SQL, Python and Power BI access*: set a SQL password, then in Power BI choose
 *Get data > PostgreSQL database*, server `<server>:5432`, database `ostrich`, and pick the
-`v_report_1d` / `v_report_1h` views. The login is read-only.
+`v_report_1d` / `v_report_1h` views. The login is read-only. From another PC, the address must be allowed first (see below).
 
 ## Notes and known limits
 
@@ -100,3 +100,10 @@ Account page > *SQL, Python and Power BI access*: set a SQL password, then in Po
 - Corrections are on hourly and daily rows. 1-minute rollups are calculated only.
 - Time zones with a non-whole-hour offset (e.g. India) compute days from raw data, which is slower.
 - API and web interface are plain HTTP on the site network in this phase.
+
+## Remote SQL clients and Ignition
+
+Personal SQL logins can connect from other PCs once an administrator lists those addresses
+(installer *SQL clients on other PCs*, `/SQLCLIENTS="192.168.2.0/24"`, or
+`setup\Set-OstrichSqlAccess.ps1`). Only the `ostrich_sql_login` group gets in from the network.
+Ignition setup, named queries and chart bindings: [ignition.md](ignition.md).
