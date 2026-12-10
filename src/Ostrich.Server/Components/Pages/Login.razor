@@ -1,0 +1,51 @@
+@page "/account/login"
+@layout PlainLayout
+@attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject UserStore Users
+@inject NavigationManager Nav
+@inject ILogger<Login> Log
+
+<PageTitle>Sign in · Ostrich</PageTitle>
+<h1>Sign in</h1>
+@if (error is not null)
+{
+    <div class="alert error">@error</div>
+}
+<EditForm Model="Input" method="post" OnValidSubmit="SignInAsync" FormName="login">
+    <label>User name <InputText @bind-Value="Input!.Username" autocomplete="username" autofocus required /></label>
+    <label>Password <InputText type="password" @bind-Value="Input!.Password" autocomplete="current-password" required /></label>
+    <button type="submit" class="primary wide">Sign in</button>
+</EditForm>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromForm] private LoginInput? Input { get; set; }
+    protected override void OnInitialized() => Input ??= new();
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+    private string? error;
+
+    private async Task SignInAsync()
+    {
+        var user = await Users.VerifyAsync(Input!.Username ?? "", Input!.Password ?? "");
+        if (user is null)
+        {
+            Log.LogWarning("Failed sign-in for {User} from {Ip}", Input!.Username, HttpContext.Connection.RemoteIpAddress);
+            error = "Wrong user name or password, or the account is disabled.";
+            return;
+        }
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, UserPrincipal.Create(user));
+        Log.LogInformation("{User} signed in", user.Username);
+        var target = "/" + (ReturnUrl ?? "").TrimStart('/');
+        // Only local paths: no "//host" or "/\host" tricks.
+        if (target.StartsWith("//") || target.StartsWith("/\\") || target.Contains(':')) target = "/";
+        Nav.NavigateTo(target, forceLoad: true);
+    }
+
+    private sealed class LoginInput
+    {
+        public string? Username { get; set; }
+        public string? Password { get; set; }
+    }
+}

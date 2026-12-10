@@ -1,0 +1,68 @@
+@page "/setup"
+@layout PlainLayout
+@attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject UserStore Users
+@inject NavigationManager Nav
+
+<PageTitle>Welcome · Ostrich</PageTitle>
+@if (alreadySetUp)
+{
+    <h1>Already set up</h1>
+    <p>This Ostrich server already has an administrator. <a href="account/login">Sign in</a>.</p>
+}
+else
+{
+    <h1>Welcome to Ostrich</h1>
+    <p class="muted">Create the first administrator account for this site. You can add more users and roles after signing in.</p>
+    @if (error is not null)
+    {
+        <div class="alert error">@error</div>
+    }
+    <EditForm Model="Input" method="post" OnValidSubmit="CreateAsync" FormName="setup">
+        <label>User name <InputText @bind-Value="Input!.Username" autocomplete="username" required /></label>
+        <label>Full name <InputText @bind-Value="Input!.DisplayName" /></label>
+        <label>Password (at least @UserStore.MinPasswordLength characters) <InputText type="password" @bind-Value="Input!.Password" autocomplete="new-password" required /></label>
+        <label>Repeat password <InputText type="password" @bind-Value="Input!.Repeat" autocomplete="new-password" required /></label>
+        <button type="submit" class="primary wide">Create administrator</button>
+    </EditForm>
+}
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromForm] private SetupInput? Input { get; set; }
+    private string? error;
+    private bool alreadySetUp;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        if (!HttpMethods.IsPost(HttpContext.Request.Method)) alreadySetUp = await Users.AnyUsersAsync();
+    }
+
+    private async Task CreateAsync()
+    {
+        if (Input!.Password != Input!.Repeat) { error = "The passwords do not match."; return; }
+        try
+        {
+            await Users.CreateFirstAdminAsync(Input!.Username ?? "", Input!.DisplayName, Input!.Password ?? "");
+        }
+        catch (Exception ex)
+        {
+            error = DbErrors.Describe(ex);
+            return;
+        }
+        var user = await Users.VerifyAsync(Input!.Username!, Input!.Password!);
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, UserPrincipal.Create(user!));
+        Nav.NavigateTo("/", forceLoad: true);
+    }
+
+    private sealed class SetupInput
+    {
+        public string? Username { get; set; }
+        public string? DisplayName { get; set; }
+        public string? Password { get; set; }
+        public string? Repeat { get; set; }
+    }
+}

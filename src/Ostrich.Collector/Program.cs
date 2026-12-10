@@ -1,7 +1,46 @@
-// Ostrich Collector: runs as a Windows service on a SCADA or OPC UA server.
-// Phase 0 provides the host only; the OPC UA driver, logging filters, disk
-// buffer and batch writer arrive in phase 1.
+// Ostrich Collector: a Windows service on a SCADA or OPC UA server. It enrols with the Ostrich
+// Server, pulls its configuration, subscribes to OPC UA tags, filters values (exception +
+// swinging-door compression), and uploads them, buffering on disk while the server is unreachable.
+using Ostrich.Collector;
+using Ostrich.Collector.OpcUa;
+
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = "Ostrich Collector");
-builder.Services.AddHostedService<Ostrich.Collector.HeartbeatService>();
-builder.Build().Run();
+builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(60));
+
+// Installer-written settings: %ProgramData%\Ostrich\collector.json.
+builder.Configuration.AddJsonFile(Path.Combine(CollectorOptions.DefaultDataDirectory, "collector.json"), optional: true, reloadOnChange: false);
+builder.Configuration.AddEnvironmentVariables("OSTRICH_");
+var options = builder.Configuration.GetSection("Collector").Get<CollectorOptions>() ?? new CollectorOptions();
+Directory.CreateDirectory(options.CollectorDirectory);
+
+if (OperatingSystem.IsWindows())
+{
+    builder.Logging.AddEventLog(new Microsoft.Extensions.Logging.EventLog.EventLogSettings { SourceName = "Ostrich Collector" });
+}
+
+builder.Services.AddSingleton(options);
+builder.Services.AddSingleton<CollectorState>();
+builder.Services.AddSingleton<KeyStore>();
+builder.Services.AddSingleton<ServerClient>();
+builder.Services.AddSingleton<DiskBuffer>();
+builder.Services.AddSingleton<ValuePipeline>();
+builder.Services.AddSingleton<OpcUaApp>();
+builder.Services.AddSingleton<ConfigService>();
+builder.Services.AddSingleton<SourceManager>();
+builder.Services.AddSingleton<StatusReporter>();
+
+// Hosted services stop in reverse order: drivers stop (and write shutdown markers) before the uploader.
+builder.Services.AddHostedService<Uploader>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ConfigService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SourceManager>());
+builder.Services.AddHostedService<PipelineTicker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<StatusReporter>());
+builder.Services.AddHostedService<CommandService>();
+
+var host = builder.Build();
+host.Services.GetRequiredService<ILogger<Program>>().LogInformation(
+    "Ostrich Collector {Version} '{Name}' starting; server {Server}; data {Dir}", CollectorInfo.Version, options.Name, options.ServerUrl, options.CollectorDirectory);
+host.Run();
+
+public partial class Program;

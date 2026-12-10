@@ -1,0 +1,268 @@
+@page "/sources/{SourceId:int}/browse"
+@attribute [Authorize(Roles = Roles.Engineer)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+@inject Ostrich.Server.Collection.CommandBroker Broker
+@inject NavigationManager Nav
+
+<PageTitle>Browse @source?.Name · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Add tags from @(source?.Name ?? "data source")</h1>
+    <a class="button" href="tags?source=@SourceId">Show this source's tags</a>
+</div>
+<p class="muted">Browse the OPC UA server through its collector, tick the values to log, and add them as tags. Analogue values get the signal type you choose; booleans, integers and texts are logged on change. Ranges and units come from the server where it has them.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+@if (source is not null && source.CollectorId is null)
+{
+    <div class="alert warn">Assign this data source to a collector on the <a href="sources">Data sources</a> page first; the collector does the browsing.</div>
+}
+else if (source is not null)
+{
+    <div class="crumbs">
+        @for (var i = 0; i < path.Count; i++)
+        {
+            var depth = i;
+            @if (i > 0) { <span class="muted">›</span> }
+            <button class="link" @onclick="() => GoTo(depth)" disabled="@Busy">@path[i].Name</button>
+        }
+        @if (Busy) { <span class="muted"> loading…</span> }
+    </div>
+    <div class="browse">
+        <div>
+            <div class="buttons">
+                <button @onclick="SelectHere" disabled="@(Busy || !nodes.Any(Selectable))">Select all values here</button>
+                <button @onclick="SelectTree" disabled="@Busy" title="Every value in this folder and all folders below it (up to 5,000)">Select everything below this folder</button>
+                <button class="link" @onclick="() => Load(path[^1].NodeId)" disabled="@Busy">Refresh</button>
+            </div>
+            <table class="grid">
+                <thead><tr><th class="sel"></th><th>Name</th><th>Type</th><th class="num">Value</th><th>Unit</th><th class="num">Range</th></tr></thead>
+                <tbody>
+                    @foreach (var n in nodes)
+                    {
+                        <tr>
+                            <td class="sel">
+                                @if (Selectable(n))
+                                {
+                                    <input type="checkbox" checked="@selected.ContainsKey(n.NodeId)" @onchange="e => Toggle(n, (bool)e.Value!)" />
+                                }
+                            </td>
+                            <td>
+                                @if (n.NodeClass == "Object")
+                                {
+                                    <span class="node-icon">▸</span><button class="link" @onclick="() => Enter(n)" disabled="@Busy">@n.DisplayName</button>
+                                }
+                                else
+                                {
+                                    <span class="node-icon">•</span>@n.DisplayName
+                                }
+                                @if (!string.IsNullOrEmpty(n.Description)) { <div class="sub">@n.Description</div> }
+                            </td>
+                            <td>@n.DataType@(n.IsArray ? " []" : "")@(n.NodeClass == "Variable" && Selectable(n) is false && !n.IsArray ? " (not supported)" : "")</td>
+                            <td class="num">@n.Value <span class="@QualityClass(n.Quality)">@(n.Quality is null or "Good" ? "" : n.Quality)</span></td>
+                            <td>@n.Unit</td>
+                            <td class="num">@(n.RangeLow is null ? "" : $"{n.RangeLow:G6} – {n.RangeHigh:G6}")</td>
+                        </tr>
+                    }
+                    @if (nodes.Count == 0 && !Busy)
+                    {
+                        <tr><td colspan="6" class="empty">@(loadedOnce ? "Nothing here." : "")</td></tr>
+                    }
+                </tbody>
+            </table>
+            @if (truncated) { <p class="hint">Only the first 5,000 values were listed. Select a smaller folder.</p> }
+        </div>
+        <div>
+            <div class="panel tight">
+                <h3 style="margin-top:4px">@selected.Count value(s) selected</h3>
+                <label>Name prefix <input @bind="prefix" @bind:event="oninput" placeholder="e.g. L1." /></label>
+                <label>Name from
+                    <select @bind="nameStyle">
+                        <option value="path">Browse path (Plant.Line1.Tank1.Level)</option>
+                        <option value="name">Display name only (Level)</option>
+                    </select>
+                </label>
+                <label>Signal type for analogue values
+                    <select @bind="analogType">
+                        @foreach (var s in signalTypes.Where(s => s.LogMode == "filtered")) { <option value="@s.Name">@s.Name: @s.Description</option> }
+                    </select>
+                </label>
+                <label>Area (optional) <input @bind="area" placeholder="e.g. Plant1/Line1" /></label>
+                <label>Sample interval (ms) <input type="number" @bind="sampleMs" min="50" /></label>
+                <label class="check"><input type="checkbox" @bind="useRange" /> Use the server's range and unit as span and unit</label>
+                <div class="form-actions left">
+                    <button class="primary" @onclick="Import" disabled="@(Busy || selected.Count == 0)">Add @selected.Count tag(s)</button>
+                    <button class="link" @onclick="() => selected.Clear()" disabled="@(selected.Count == 0)">Clear</button>
+                </div>
+                @if (selected.Count > 0)
+                {
+                    <div class="scroll">
+                        <table class="grid">
+                            <thead><tr><th>Tag name</th><th>Type</th></tr></thead>
+                            <tbody>
+                                @foreach (var s in selected.Values.Take(300))
+                                {
+                                    <tr><td class="mono">@TagName(s)</td><td>@TypeOf(s.Node)</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                        @if (selected.Count > 300) { <p class="hint">… and @(selected.Count - 300) more.</p> }
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public int SourceId { get; set; }
+    private Source? source;
+    private List<SignalType> signalTypes = [];
+    private List<(string? NodeId, string Name)> path = [(null, "Objects")];
+    private List<BrowseNode> nodes = [];
+    private bool truncated, loadedOnce;
+    private readonly Dictionary<string, (BrowseNode Node, string Path)> selected = [];
+    private string prefix = "", nameStyle = "path", analogType = "analog", area = "";
+    private int sampleMs = 1000;
+    private bool useRange = true;
+
+    protected override async Task LoadAsync()
+    {
+        source ??= (await Config.GetSourcesAsync()).FirstOrDefault(s => s.SourceId == SourceId);
+        if (signalTypes.Count == 0) signalTypes = await Config.GetSignalTypesAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && source?.CollectorId is not null)
+        {
+            await Load(null);
+            StateHasChanged();
+        }
+    }
+
+    private static bool Selectable(BrowseNode n) => n.NodeClass == "Variable" && !n.IsArray && OstrichType(n.DataType) is not null;
+
+    private static string? OstrichType(string? opcType) => opcType switch
+    {
+        "Boolean" => "bool",
+        "SByte" or "Byte" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" or "Enumeration" => "long",
+        "Float" or "Double" => "double",
+        "String" or "LocalizedText" or "DateTime" or "Guid" => "string",
+        _ => null,
+    };
+
+    private static string QualityClass(string? q) => q is null || q == "Good" ? "" : q.StartsWith("Uncertain") ? "q-uncertain" : "q-bad";
+
+    private string TypeOf(BrowseNode n) => OstrichType(n.DataType) switch
+    {
+        "double" => $"double · {analogType}",
+        "bool" => "bool · digital",
+        var t => $"{t} · setpoint",
+    };
+
+    private string TagName((BrowseNode Node, string Path) s)
+    {
+        var raw = nameStyle == "name" ? s.Node.DisplayName : s.Path;
+        return prefix + raw.Replace('/', '.').Replace(' ', '_');
+    }
+
+    private string CurrentPath => string.Join("/", path.Skip(1).Select(p => p.Name));
+
+    private async Task<CommandResult?> Run(string type, string? nodeId)
+    {
+        Error = null;
+        Busy = true;
+        StateHasChanged();
+        try
+        {
+            var r = await Broker.SendAsync(source!.CollectorId!.Value, new CollectorCommand { Type = type, SourceId = SourceId, NodeId = nodeId, MaxNodes = 5000 },
+                TimeSpan.FromSeconds(type == "browse" ? 30 : 90));
+            if (r.Error is not null) { Error = r.Error; return null; }
+            return r;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task Load(string? nodeId)
+    {
+        var r = await Run("browse", nodeId);
+        loadedOnce = true;
+        if (r is null) return;
+        nodes = r.Nodes.OrderBy(n => n.NodeClass == "Object" ? 0 : 1).ThenBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        truncated = r.Truncated;
+    }
+
+    private async Task Enter(BrowseNode n)
+    {
+        path.Add((n.NodeId, n.DisplayName));
+        await Load(n.NodeId);
+    }
+
+    private async Task GoTo(int depth)
+    {
+        path = path.Take(depth + 1).ToList();
+        await Load(path[^1].NodeId);
+    }
+
+    private void Toggle(BrowseNode n, bool on)
+    {
+        if (on) selected[n.NodeId] = (n, Join(CurrentPath, n.DisplayName));
+        else selected.Remove(n.NodeId);
+    }
+
+    private static string Join(string a, string b) => a.Length == 0 ? b : a + "/" + b;
+
+    private void SelectHere()
+    {
+        foreach (var n in nodes.Where(Selectable)) selected[n.NodeId] = (n, Join(CurrentPath, n.DisplayName));
+    }
+
+    private async Task SelectTree()
+    {
+        var r = await Run("browse-tree", path[^1].NodeId);
+        if (r is null) return;
+        var added = 0;
+        foreach (var n in r.Nodes.Where(Selectable))
+        {
+            if (selected.TryAdd(n.NodeId, (n, Join(CurrentPath, n.Path)))) added++;
+        }
+        Message = $"Selected {added:N0} value(s) below {path[^1].Name}." + (r.Truncated ? " The list was cut at 5,000; select smaller folders for the rest." : "");
+    }
+
+    private async Task Import()
+    {
+        if (sampleMs < 50) { Error = "Sample interval must be at least 50 ms."; return; }
+        var tags = selected.Values.Select(s =>
+        {
+            var type = OstrichType(s.Node.DataType)!;
+            var t = new Tag
+            {
+                Name = TagName(s),
+                Description = s.Node.Description,
+                DataType = type,
+                SignalType = type switch { "double" => analogType, "bool" => "digital", _ => "setpoint" },
+                SourceAddr = s.Node.NodeId,
+                SampleMs = sampleMs,
+                Area = string.IsNullOrWhiteSpace(area) ? null : area.Trim(),
+                Enabled = true,
+            };
+            if (useRange && type == "double")
+            {
+                t.Unit = s.Node.Unit;
+                if (s.Node.RangeLow is { } lo && s.Node.RangeHigh is { } hi && hi > lo && hi - lo < 1e7) { t.SpanLo = lo; t.SpanHi = hi; }
+            }
+            return t;
+        }).ToList();
+        (int Added, int Skipped) result = default;
+        if (await RunAsync(async () => result = await Config.ImportTagsAsync(Actor, SourceId, tags)))
+        {
+            Message = $"Added {result.Added:N0} tag(s)" + (result.Skipped > 0 ? $"; {result.Skipped:N0} were already logged and skipped." : ".") +
+                      " The collector starts logging them within a few seconds.";
+            selected.Clear();
+        }
+    }
+}

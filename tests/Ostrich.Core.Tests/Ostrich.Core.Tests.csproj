@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ostrich.Core\Ostrich.Core.csproj" />
+    <ProjectReference Include="..\..\src\Ostrich.Server\Ostrich.Server.csproj" />
   </ItemGroup>
 
 </Project>

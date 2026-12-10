@@ -1,0 +1,41 @@
+<label>
+    @Label
+    <span class="input-unit">
+        <input type="number" step="any" min="0" value="@(Units ?? Percent)" @onchange="OnValue" placeholder="@Placeholder" />
+        <select value="@(Units is null && Percent is not null || (Units is null && pctMode) ? "pct" : "units")" @onchange="OnMode">
+            <option value="units">units</option>
+            <option value="pct">% of span</option>
+        </select>
+    </span>
+</label>
+@code {
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public double? Units { get; set; }
+    [Parameter] public EventCallback<double?> UnitsChanged { get; set; }
+    [Parameter] public double? Percent { get; set; }
+    [Parameter] public EventCallback<double?> PercentChanged { get; set; }
+    private bool pctMode;
+
+    protected override void OnInitialized() => pctMode = Units is null && Percent is not null;
+
+    private async Task OnValue(ChangeEventArgs e)
+    {
+        double? v = double.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
+        await Set(v, pctMode);
+    }
+
+    private async Task OnMode(ChangeEventArgs e)
+    {
+        pctMode = e.Value?.ToString() == "pct";
+        await Set(Units ?? Percent, pctMode);
+    }
+
+    private async Task Set(double? v, bool pct)
+    {
+        Units = pct ? null : v;
+        Percent = pct ? v : null;
+        await UnitsChanged.InvokeAsync(Units);
+        await PercentChanged.InvokeAsync(Percent);
+    }
+}

@@ -1,0 +1,11 @@
+@page "/error"
+@layout PlainLayout
+@using System.Diagnostics
+<PageTitle>Error · Ostrich</PageTitle>
+<h1>Something went wrong</h1>
+<p>The error was logged@(RequestId is null ? "" : $" (request {RequestId})"). If it keeps happening, check that the database service is running.</p>
+<p><a href="">Back to the overview</a></p>
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+    private string? RequestId => Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

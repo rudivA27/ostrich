@@ -1,0 +1,12 @@
+@if (!string.IsNullOrEmpty(Error))
+{
+    <div class="alert error" role="alert">@Error</div>
+}
+else if (!string.IsNullOrEmpty(Message))
+{
+    <div class="alert ok" role="status">@Message</div>
+}
+@code {
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public string? Message { get; set; }
+}

@@ -1,0 +1,50 @@
+@inherits LayoutComponentBase
+
+<div class="shell">
+    <aside class="sidebar">
+        <a class="brand" href="">
+            <img src="favicon.svg" alt="" width="28" height="28" />
+            <span>Ostrich</span>
+        </a>
+        <nav>
+            <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
+            <NavLink href="trend">Trend</NavLink>
+            <AuthorizeView Roles="@Roles.Engineer">
+                <div class="nav-group">Data collection</div>
+                <NavLink href="collectors">Collectors</NavLink>
+                <NavLink href="sources">Data sources</NavLink>
+                <NavLink href="tags">Tags</NavLink>
+                <NavLink href="signal-types">Deadband defaults</NavLink>
+            </AuthorizeView>
+            <AuthorizeView Roles="@Roles.Administrator">
+                <div class="nav-group">Administration</div>
+                <NavLink href="users">Users and roles</NavLink>
+                <NavLink href="settings">Site settings</NavLink>
+                <NavLink href="audit">Audit log</NavLink>
+            </AuthorizeView>
+        </nav>
+        <AuthorizeView>
+            <div class="me">
+                <NavLink href="account" title="My account">@context.User.FindFirst(ClaimTypes.GivenName)?.Value</NavLink>
+                <form action="account/logout" method="post">
+                    <AntiforgeryToken />
+                    <button type="submit" class="link">Sign out</button>
+                </form>
+            </div>
+        </AuthorizeView>
+        <div class="version">v@(ServerPaths.Version)</div>
+    </aside>
+    <main>
+        <AuthorizeView>
+            @if (context.User.HasClaim(UserPrincipal.MustChangePasswordClaim, "true"))
+            {
+                <div class="alert warn">Your password was set by an administrator. <a href="account">Choose your own password</a>.</div>
+            }
+        </AuthorizeView>
+        @Body
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    Something went wrong. <a href="." class="reload">Reload</a>
+</div>

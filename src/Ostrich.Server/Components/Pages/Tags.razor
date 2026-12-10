@@ -1,0 +1,264 @@
+@page "/tags"
+@attribute [Authorize(Roles = Roles.Engineer)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+@inject TagCsv Csv
+@inject HistoryRepository History
+
+<PageTitle>Tags · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Tags</h1>
+    <div class="buttons">
+        <a class="button" href="export/tags.csv" download>Export CSV</a>
+        <button @onclick="() => importOpen = true">Import CSV</button>
+        <button class="primary" @onclick="New" disabled="@(sources.Count == 0)">Add tag</button>
+    </div>
+</div>
+@if (sources.Count == 0 && loaded)
+{
+    <div class="alert warn">Add a <a href="sources">data source</a> before adding tags.</div>
+}
+<StatusBar Error="@(editing is null && !importOpen ? Error : null)" Message="@Message" />
+
+<div class="filters">
+    <input type="search" placeholder="Search name, description or address" value="@Search" @onchange="e => SetFilter(() => Search = e.Value?.ToString())" />
+    <select value="@SourceId" @onchange="e => SetFilter(() => SourceId = int.TryParse(e.Value?.ToString(), out var v) ? v : null)">
+        <option value="">All sources</option>
+        @foreach (var s in sources) { <option value="@s.SourceId">@s.Name</option> }
+    </select>
+    <select value="@SignalTypeFilter" @onchange="e => SetFilter(() => SignalTypeFilter = NullIfEmpty(e.Value))">
+        <option value="">All signal types</option>
+        @foreach (var s in signalTypes) { <option value="@s.Name">@s.Name</option> }
+    </select>
+    <select value="@AreaFilter" @onchange="e => SetFilter(() => AreaFilter = NullIfEmpty(e.Value))">
+        <option value="">All areas</option>
+        @foreach (var a in areas) { <option value="@a">@a</option> }
+    </select>
+    <select value="@(EnabledFilter?.ToString() ?? "")" @onchange="e => SetFilter(() => EnabledFilter = bool.TryParse(e.Value?.ToString(), out var b) ? b : null)">
+        <option value="">Enabled and disabled</option>
+        <option value="True">Enabled only</option>
+        <option value="False">Disabled only</option>
+    </select>
+</div>
+
+@if (selected.Count > 0)
+{
+    <div class="bulk">
+        @selected.Count selected
+        <button @onclick="() => SetEnabled(true)">Enable</button>
+        <button @onclick="() => SetEnabled(false)">Disable</button>
+        <button class="link" @onclick="() => selected.Clear()">Clear selection</button>
+    </div>
+}
+
+<table class="grid">
+    <thead>
+        <tr>
+            <th class="sel"><input type="checkbox" checked="@AllSelected" @onchange="ToggleAll" title="Select page" /></th>
+            <th>Name</th><th>Source / address</th><th>Type</th><th>Signal type</th><th>Unit</th><th class="num">Span</th>
+            <th>Logging</th><th class="num">Exc. dev</th><th class="num">Comp. dev</th><th>Heartbeat</th><th class="num">Last value</th><th></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var t in result.Items)
+        {
+            <tr class="@(t.Enabled ? "" : "disabled")">
+                <td class="sel"><input type="checkbox" checked="@selected.Contains(t.TagId)" @onchange="e => Toggle(t.TagId, (bool)e.Value!)" /></td>
+                <td><strong>@t.Name</strong><div class="sub">@t.Description</div></td>
+                <td>@t.SourceName<div class="sub mono">@t.SourceAddr</div></td>
+                <td>@t.DataType</td>
+                <td>@t.SignalType</td>
+                <td>@t.Unit</td>
+                <td class="num">@(t.SpanLo is null && t.SpanHi is null ? "" : $"{t.SpanLo:G6} – {t.SpanHi:G6}")</td>
+                <td>@SignalTypes.ModeLabel(t.EffLogMode)@(t.LogMode is null ? "" : " *")</td>
+                <td class="num">@t.EffExcDev?.ToString("G4")</td>
+                <td class="num">@t.EffCompDev?.ToString("G4")</td>
+                <td>@Duration.Format(t.EffCompMax)</td>
+                <td class="num">
+                    @if (last.TryGetValue(t.TagId, out var lv))
+                    {
+                        <span class="@(lv.Status.IsGood ? "" : lv.Status.IsBad ? "q-bad" : "q-uncertain")" title="@lv.Status.Name">@(lv.Status.IsGood ? lv.Display : lv.ValueDouble is null && lv.ValueLong is null && lv.ValueBool is null && lv.ValueText is null ? lv.Status.Name : $"{lv.Display} ({lv.Status.Name})")</span>
+                        <div class="sub">@lv.Ts.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
+                    }
+                </td>
+                <td class="actions"><a class="button small" href="trend?tags=@t.TagId">Trend</a> <button class="link" @onclick="() => Edit(t)">Edit</button></td>
+            </tr>
+        }
+        @if (result.Items.Count == 0 && loaded)
+        {
+            <tr><td colspan="13" class="empty">No tags match.</td></tr>
+        }
+    </tbody>
+</table>
+<div class="pager">
+    <span>@(result.Total == 0 ? "0" : $"{PageIndex * PageSize + 1:N0}–{Math.Min((PageIndex + 1) * PageSize, result.Total):N0}") of @result.Total.ToString("N0") tags</span>
+    <button disabled="@(PageIndex == 0)" @onclick="() => Go(PageIndex - 1)">Previous</button>
+    <button disabled="@((PageIndex + 1) * PageSize >= result.Total)" @onclick="() => Go(PageIndex + 1)">Next</button>
+    <span class="muted">Values with * override the signal type's defaults. Exc./comp. dev are in engineering units.</span>
+</div>
+
+<Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(editing?.TagId == 0 ? "Add tag" : $"Edit {editing?.Name}")" Wide="true">
+    @if (editing is not null)
+    {
+        <StatusBar Error="@Error" />
+        <EditForm Model="editing" OnValidSubmit="Save" FormName="tag">
+            <div class="form-grid">
+                <label>Name <InputText @bind-Value="editing.Name" placeholder="e.g. Line1.FT101.PV" /></label>
+                <label>Description <InputText @bind-Value="editing.Description" /></label>
+                <label>Data source
+                    <InputSelect @bind-Value="editing.SourceId">
+                        @foreach (var s in sources) { <option value="@s.SourceId">@s.Name</option> }
+                    </InputSelect>
+                </label>
+                <label>Address (OPC UA NodeId) <InputText @bind-Value="editing.SourceAddr" class="mono" placeholder="ns=2;s=Line1.FT101.PV" /></label>
+                <label>Data type
+                    <InputSelect @bind-Value="editing.DataType">
+                        @foreach (var d in Tag.DataTypes) { <option value="@d">@d</option> }
+                    </InputSelect>
+                </label>
+                <label>Signal type
+                    <InputSelect @bind-Value="editing.SignalType">
+                        @foreach (var s in signalTypes) { <option value="@s.Name">@s.Name – @s.Description</option> }
+                    </InputSelect>
+                </label>
+                <label>Unit <InputText @bind-Value="editing.Unit" placeholder="e.g. m3/h" /></label>
+                <label>Area <InputText @bind-Value="editing.Area" placeholder="e.g. Plant1/Line1" /></label>
+                <label>Span low <InputNumber @bind-Value="editing.SpanLo" step="any" /></label>
+                <label>Span high <InputNumber @bind-Value="editing.SpanHi" step="any" /></label>
+                <label>Sample interval (ms) <InputNumber @bind-Value="editing.SampleMs" /></label>
+                <div class="checks">
+                    <label class="check"><InputCheckbox @bind-Value="editing.IsCounter" /> Counter / totaliser</label>
+                    <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
+                </div>
+            </div>
+            <h3>Logging filter <span class="muted">(blank = use the @editing.SignalType defaults)</span></h3>
+            @{ var d = signalTypes.FirstOrDefault(s => s.Name == editing.SignalType); }
+            <div class="form-grid">
+                <label>Logging mode
+                    <select value="@(editing.LogMode ?? "")" @onchange="e => editing.LogMode = NullIfEmpty(e.Value)">
+                        <option value="">Default (@SignalTypes.ModeLabel(d?.LogMode))</option>
+                        @foreach (var m in Tag.LogModes) { <option value="@m">@SignalTypes.ModeLabel(m)</option> }
+                    </select>
+                </label>
+                <label>Step
+                    <select value="@(editing.Step?.ToString() ?? "")" @onchange="e => editing.Step = bool.TryParse(e.Value?.ToString(), out var b) ? b : null">
+                        <option value="">Default (@(d?.Step == true ? "yes" : "no"))</option>
+                        <option value="True">Yes</option>
+                        <option value="False">No</option>
+                    </select>
+                </label>
+                <DeviationInput Label="Exception deviation" Placeholder="@($"default {SignalTypes.Dev(d?.ExcDev, d?.ExcDevPct)}")" @bind-Units="editing.ExcDev" @bind-Percent="editing.ExcDevPct" />
+                <DurationInput Label="Exception max time" Placeholder="@($"default {Duration.Format(d?.ExcMax)}")" @bind-Value="editing.ExcMax" />
+                <DeviationInput Label="Compression deviation" Placeholder="@($"default {SignalTypes.Dev(d?.CompDev, d?.CompDevPct)}")" @bind-Units="editing.CompDev" @bind-Percent="editing.CompDevPct" />
+                <DurationInput Label="Compression min time" Placeholder="@($"default {Duration.Format(d?.CompMin)}")" @bind-Value="editing.CompMin" />
+                <DurationInput Label="Heartbeat (compression max time)" Placeholder="@($"default {Duration.Format(d?.CompMax)}")" @bind-Value="editing.CompMax" />
+            </div>
+            <div class="form-actions">
+                @if (editing.TagId != 0) { <button type="button" class="danger" @onclick="Delete">Delete tag</button> }
+                <button type="submit" class="primary" disabled="@Busy">Save</button>
+            </div>
+        </EditForm>
+    }
+</Modal>
+
+<Modal Open="importOpen" OpenChanged="v => { importOpen = v; importResult = null; }" Title="Import tags from CSV">
+    <p>Upload a CSV file with a header row. New tag names are added and existing ones are updated. If any row has an error, nothing is changed.</p>
+    <p>Required columns: <code>name</code>, <code>source</code> (data source name), <code>address</code>. Blank cells use defaults.
+       <a href="export/tags-template.csv" download>Download a template</a>, or export the current tags and edit them.</p>
+    <InputFile OnChange="Import" accept=".csv,text/csv" disabled="@Busy" />
+    @if (Busy) { <p class="muted">Importing…</p> }
+    @if (importResult is { Ok: true } ok)
+    {
+        <div class="alert ok">Imported: @ok.Inserted.ToString("N0") added, @ok.Updated.ToString("N0") updated.</div>
+    }
+    else if (importResult is { } bad)
+    {
+        <div class="alert error"><p>Nothing was imported:</p><ul>@foreach (var e in bad.Errors) { <li>@e</li> }</ul></div>
+    }
+    <StatusBar Error="@Error" />
+</Modal>
+
+@code {
+    private const int PageSize = 100;
+    [SupplyParameterFromQuery(Name = "source")] private int? SourceId { get; set; }
+    [SupplyParameterFromQuery(Name = "signalType")] private string? SignalTypeFilter { get; set; }
+    private string? Search, AreaFilter;
+    private bool? EnabledFilter;
+    private int PageIndex;
+    private bool loaded;
+    private TagPage result = new([], 0);
+    private List<Source> sources = [];
+    private List<SignalType> signalTypes = [];
+    private List<string> areas = [];
+    private readonly HashSet<int> selected = [];
+    private Tag? editing;
+    private bool importOpen;
+    private CsvImportResult? importResult;
+
+    protected override async Task LoadAsync()
+    {
+        sources = await Config.GetSourcesAsync();
+        signalTypes = await Config.GetSignalTypesAsync();
+        areas = await Config.GetAreasAsync();
+        await LoadPage();
+        loaded = true;
+    }
+
+    private Dictionary<int, LastValue> last = [];
+
+    private async Task LoadPage()
+    {
+        result = await Config.GetTagsAsync(new TagQuery(Search, SourceId, SignalTypeFilter, AreaFilter, EnabledFilter, PageIndex, PageSize));
+        last = await History.GetLastValuesAsync(result.Items.Select(t => t.TagId).ToList());
+    }
+
+    private async Task SetFilter(Action set) { set(); PageIndex = 0; selected.Clear(); await LoadPage(); }
+    private async Task Go(int p) { PageIndex = p; await LoadPage(); }
+    private static string? NullIfEmpty(object? v) => string.IsNullOrEmpty(v?.ToString()) ? null : v.ToString();
+
+    private bool AllSelected => result.Items.Count > 0 && result.Items.All(t => selected.Contains(t.TagId));
+    private void Toggle(int id, bool on) { if (on) selected.Add(id); else selected.Remove(id); }
+    private void ToggleAll(ChangeEventArgs e) { foreach (var t in result.Items) Toggle(t.TagId, (bool)e.Value!); }
+
+    private async Task SetEnabled(bool enabled)
+    {
+        var n = selected.Count;
+        if (await RunAsync(() => Config.SetTagsEnabledAsync(Actor, selected, enabled), $"{(enabled ? "Enabled" : "Disabled")} {n} tag(s).")) selected.Clear();
+    }
+
+    private void New()
+    {
+        Error = null;
+        editing = new Tag { SourceId = SourceId ?? sources.FirstOrDefault()?.SourceId ?? 0, SignalType = "analog", DataType = "double" };
+    }
+
+    private async Task Edit(Tag t)
+    {
+        Error = null;
+        editing = await Config.GetTagAsync(t.TagId);
+    }
+
+    private async Task Save()
+    {
+        var name = editing!.Name;
+        if (await RunAsync(() => Config.SaveTagAsync(Actor, editing), $"Saved tag {name}.")) editing = null;
+    }
+
+    private async Task Delete()
+    {
+        var t = editing!;
+        if (!await ConfirmAsync($"Delete tag {t.Name}? Tags with history cannot be deleted; disable them instead.")) return;
+        if (await RunAsync(() => Config.DeleteTagAsync(Actor, t.TagId), $"Deleted tag {t.Name}.")) editing = null;
+    }
+
+    private async Task Import(InputFileChangeEventArgs e)
+    {
+        importResult = null;
+        await RunAsync(async () =>
+        {
+            await using var stream = e.File.OpenReadStream(maxAllowedSize: 50 * 1024 * 1024);
+            using var reader = new StreamReader(stream);
+            importResult = await Csv.ImportAsync(Actor, new StringReader(await reader.ReadToEndAsync()));
+        });
+    }
+}

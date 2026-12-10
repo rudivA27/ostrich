@@ -1,0 +1,147 @@
+@page "/sources"
+@attribute [Authorize(Roles = Roles.Engineer)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+
+<PageTitle>Data sources · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Data sources</h1>
+    <button class="primary" @onclick="New">Add OPC UA source</button>
+</div>
+<p class="muted">A data source is a connection to a server that Ostrich collects from. OPC UA is supported now (WinCC, Ignition and other OPC UA servers); MQTT, CSV, SQL and PLC drivers follow.</p>
+<StatusBar Error="@(editing is null ? Error : null)" Message="@Message" />
+
+<table class="grid">
+    <thead><tr><th>Name</th><th>Type</th><th>Endpoint</th><th>Security</th><th>Collector</th><th class="num">Tags</th><th>Enabled</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var s in items)
+        {
+            <tr class="@(s.Enabled ? "" : "disabled")">
+                <td><strong>@s.Name</strong></td>
+                <td>@KindLabel(s.Kind)</td>
+                <td class="mono">@s.Endpoint</td>
+                <td>@(s.Kind == "opcua" ? $"{s.OpcUa.SecurityMode} / {s.OpcUa.SecurityPolicy}" : "")</td>
+                <td>@(s.CollectorName ?? "—")</td>
+                <td class="num"><a href="tags?source=@s.SourceId">@s.TagCount.ToString("N0")</a></td>
+                <td>@(s.Enabled ? "Yes" : "No")</td>
+                <td class="actions">
+                    @if (s.Kind == "opcua") { <a class="button small" href="sources/@s.SourceId/browse">Browse and add tags</a> }
+                    <button class="link" @onclick="() => Edit(s)">Edit</button>
+                    <button class="link danger" @onclick="() => Delete(s)">Delete</button>
+                </td>
+            </tr>
+        }
+        @if (items.Count == 0)
+        {
+            <tr><td colspan="8" class="empty">No data sources yet.</td></tr>
+        }
+    </tbody>
+</table>
+
+<Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(editing?.SourceId == 0 ? "Add OPC UA source" : "Edit data source")" Wide="true">
+    @if (editing is not null)
+    {
+        <StatusBar Error="@Error" />
+        <EditForm Model="editing" OnValidSubmit="Save" FormName="source">
+            <div class="form-grid">
+                <label>Name <InputText @bind-Value="editing.Name" placeholder="e.g. WinCC Line 1" /></label>
+                <label>Collector
+                    <InputSelect @bind-Value="editing.CollectorId">
+                        <option value="">(not assigned)</option>
+                        @foreach (var c in collectors) { <option value="@c.CollectorId">@c.Name</option> }
+                    </InputSelect>
+                </label>
+                <label class="span2">Endpoint URL <InputText @bind-Value="editing.Endpoint" class="mono" placeholder="opc.tcp://wincc01:4862" /></label>
+                <label>Security mode
+                    <InputSelect @bind-Value="editing.OpcUa.SecurityMode">
+                        @foreach (var m in OpcUaSettings.SecurityModes) { <option value="@m">@m</option> }
+                    </InputSelect>
+                </label>
+                <label>Security policy
+                    <InputSelect @bind-Value="editing.OpcUa.SecurityPolicy">
+                        @foreach (var m in OpcUaSettings.SecurityPolicies) { <option value="@m">@m</option> }
+                    </InputSelect>
+                </label>
+                <label>Sign-in
+                    <InputSelect @bind-Value="editing.OpcUa.Authentication">
+                        <option value="Anonymous">Anonymous</option>
+                        <option value="Username">User name and password</option>
+                    </InputSelect>
+                </label>
+                <span></span>
+                @if (editing.OpcUa.Authentication == "Username")
+                {
+                    <label>OPC UA user name <InputText @bind-Value="editing.OpcUa.Username" autocomplete="off" /></label>
+                    <label>OPC UA password <InputText type="password" @bind-Value="editing.OpcUa.Password" autocomplete="new-password"
+                                                     placeholder="@(editing.SourceId == 0 ? "" : "(unchanged)")" /></label>
+                }
+                <label>Publishing interval (ms) <InputNumber @bind-Value="editing.OpcUa.PublishingIntervalMs" /></label>
+                <label>Max items per subscription <InputNumber @bind-Value="editing.OpcUa.MaxItemsPerSubscription" /></label>
+                <label>Session timeout (ms) <InputNumber @bind-Value="editing.OpcUa.SessionTimeoutMs" /></label>
+                <span></span>
+                <label class="check span2"><InputCheckbox @bind-Value="editing.OpcUa.AutoAcceptServerCertificate" /> Trust the server's certificate automatically (testing only)</label>
+                @if (editing.OpcUa.TrustedCertificates.Count > 0)
+                {
+                    <div class="span2 hint">Trusted server certificates (thumbprints):
+                        @foreach (var tp in editing.OpcUa.TrustedCertificates.ToList())
+                        {
+                            <span class="pill mono">@tp <button type="button" class="link danger" title="Stop trusting" @onclick="() => editing.OpcUa.TrustedCertificates.Remove(tp)">×</button></span>
+                        }
+                        <br />New server certificates are trusted on the Collectors page when a collector reports them.
+                    </div>
+                }
+                <label class="check span2"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
+            </div>
+            <p class="hint">WinCC: the OPC UA server needs to be licensed and enabled (default port 4862). Ignition: enable the OPC UA server module and expose the tag providers you want to collect.</p>
+            <div class="form-actions"><button type="submit" class="primary" disabled="@Busy">Save</button></div>
+        </EditForm>
+    }
+</Modal>
+
+@code {
+    private List<Source> items = [];
+    private List<Collector> collectors = [];
+    private Source? editing;
+
+    protected override async Task LoadAsync()
+    {
+        items = await Config.GetSourcesAsync();
+        collectors = await Config.GetCollectorsAsync();
+    }
+
+    private static string KindLabel(string k) => k switch { "opcua" => "OPC UA", "mqtt" => "MQTT", "csv" => "CSV", "sql" => "SQL", "plc" => "PLC", "calc" => "Calculated", "loadgen" => "Load generator", _ => k };
+
+    private void New()
+    {
+        Error = null;
+        editing = new Source { Kind = "opcua", CollectorId = collectors.Count == 1 ? collectors[0].CollectorId : null };
+    }
+
+    private void Edit(Source s)
+    {
+        Error = null;
+        editing = new Source
+        {
+            SourceId = s.SourceId, Name = s.Name, Kind = s.Kind, CollectorId = s.CollectorId, Endpoint = s.Endpoint, Enabled = s.Enabled,
+            OpcUa = new OpcUaSettings
+            {
+                SecurityMode = s.OpcUa.SecurityMode, SecurityPolicy = s.OpcUa.SecurityPolicy, Authentication = s.OpcUa.Authentication,
+                Username = s.OpcUa.Username, Password = null, PublishingIntervalMs = s.OpcUa.PublishingIntervalMs,
+                SessionTimeoutMs = s.OpcUa.SessionTimeoutMs, MaxItemsPerSubscription = s.OpcUa.MaxItemsPerSubscription,
+                AutoAcceptServerCertificate = s.OpcUa.AutoAcceptServerCertificate, TrustedCertificates = [.. s.OpcUa.TrustedCertificates],
+            },
+        };
+    }
+
+    private async Task Save()
+    {
+        var name = editing!.Name;
+        if (await RunAsync(() => Config.SaveSourceAsync(Actor, editing), $"Saved data source {name}.")) editing = null;
+    }
+
+    private async Task Delete(Source s)
+    {
+        if (await ConfirmAsync($"Delete data source {s.Name}?"))
+            await RunAsync(() => Config.DeleteSourceAsync(Actor, s.SourceId), $"Deleted data source {s.Name}.");
+    }
+}
