@@ -1,0 +1,26 @@
+<label>
+    @Label
+    <input type="text" value="@text" @onchange="OnChange" placeholder="@Placeholder" class="@(valid ? "" : "invalid")" />
+    @if (!valid) { <span class="field-error">Use for example 30 s, 10 min, 1 h or 01:00:00.</span> }
+</label>
+@code {
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public string? Placeholder { get; set; } = "e.g. 10 min";
+    [Parameter] public TimeSpan? Value { get; set; }
+    [Parameter] public EventCallback<TimeSpan?> ValueChanged { get; set; }
+    private string text = "";
+    private bool valid = true;
+    private TimeSpan? last;
+
+    protected override void OnParametersSet()
+    {
+        if (Value != last || (text == "" && Value is not null)) { text = Duration.Format(Value); last = Value; valid = true; }
+    }
+
+    private async Task OnChange(ChangeEventArgs e)
+    {
+        text = e.Value?.ToString() ?? "";
+        valid = Duration.TryParse(text, out var v);
+        if (valid) { last = v; await ValueChanged.InvokeAsync(v); }
+    }
+}

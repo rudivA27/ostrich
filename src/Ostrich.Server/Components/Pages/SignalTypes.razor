@@ -1,0 +1,105 @@
+@page "/signal-types"
+@attribute [Authorize(Roles = Roles.Engineer)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+
+<PageTitle>Deadband defaults · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Deadband defaults</h1>
+    <button class="primary" @onclick="New">Add signal type</button>
+</div>
+<p class="muted">
+    Each tag has a signal type, and takes its logging filter from it unless the tag overrides a value.
+    <strong>Exception deviation</strong> is the change the collector ignores (half the instrument accuracy is typical).
+    <strong>Compression deviation</strong> is the swinging-door band used to drop points on a straight line (about the instrument accuracy).
+    <strong>Heartbeat</strong> stores a value at least this often even when nothing changes. Percentages are of the tag's span.
+</p>
+<StatusBar Error="@(editing is null ? Error : null)" Message="@Message" />
+
+<table class="grid">
+    <thead>
+        <tr><th>Signal type</th><th>Logging</th><th class="num">Exception dev.</th><th>Exc. max</th><th class="num">Compression dev.</th><th>Comp. min</th><th>Heartbeat</th><th>Step</th><th class="num">Tags</th><th></th></tr>
+    </thead>
+    <tbody>
+        @foreach (var s in items)
+        {
+            <tr>
+                <td><strong>@s.Name</strong><div class="sub">@s.Description</div></td>
+                <td>@ModeLabel(s.LogMode)</td>
+                <td class="num">@Dev(s.ExcDev, s.ExcDevPct)</td>
+                <td>@Duration.Format(s.ExcMax)</td>
+                <td class="num">@Dev(s.CompDev, s.CompDevPct)</td>
+                <td>@Duration.Format(s.CompMin)</td>
+                <td>@Duration.Format(s.CompMax)</td>
+                <td>@(s.Step ? "Yes" : "")</td>
+                <td class="num"><a href="tags?signalType=@s.Name">@s.TagCount.ToString("N0")</a></td>
+                <td class="actions">
+                    <button class="link" @onclick="() => Edit(s)">Edit</button>
+                    @if (s.TagCount == 0) { <button class="link danger" @onclick="() => Delete(s)">Delete</button> }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(isNew ? "Add signal type" : $"Edit {editing?.Name}")" Wide="true">
+    @if (editing is not null)
+    {
+        <StatusBar Error="@Error" />
+        <EditForm Model="editing" OnValidSubmit="Save" FormName="signal-type">
+            <div class="form-grid">
+                <label>Name <InputText @bind-Value="editing.Name" disabled="@(!isNew)" /></label>
+                <label>Description <InputText @bind-Value="editing.Description" /></label>
+                <label>Logging mode
+                    <InputSelect @bind-Value="editing.LogMode">
+                        @foreach (var m in Tag.LogModes) { <option value="@m">@ModeLabel(m)</option> }
+                    </InputSelect>
+                </label>
+                <label class="check"><InputCheckbox @bind-Value="editing.Step" /> Step (hold value until the next one; for states and setpoints)</label>
+                <DeviationInput Label="Exception deviation" @bind-Units="editing.ExcDev" @bind-Percent="editing.ExcDevPct" />
+                <DurationInput Label="Exception max time" @bind-Value="editing.ExcMax" />
+                <DeviationInput Label="Compression deviation" @bind-Units="editing.CompDev" @bind-Percent="editing.CompDevPct" />
+                <DurationInput Label="Compression min time" @bind-Value="compMin" />
+                <DurationInput Label="Heartbeat (compression max time)" @bind-Value="editing.CompMax" />
+            </div>
+            <div class="form-actions"><button type="submit" class="primary" disabled="@Busy">Save</button></div>
+        </EditForm>
+    }
+</Modal>
+
+@code {
+    private List<SignalType> items = [];
+    private SignalType? editing;
+    private bool isNew;
+    private TimeSpan? compMin;
+
+    protected override async Task LoadAsync() => items = await Config.GetSignalTypesAsync();
+
+    public static string ModeLabel(string? m) => m switch { "filtered" => "Deadband + compression", "on_change" => "On change", "all" => "Every sample", null => "", _ => m };
+    public static string Dev(double? units, double? pct) => units is { } u ? u.ToString("G6") : pct is { } p ? $"{p:G6} %" : "";
+
+    private void New() { Error = null; isNew = true; compMin = TimeSpan.Zero; editing = new SignalType { LogMode = "filtered", ExcMax = TimeSpan.FromMinutes(10), CompMax = TimeSpan.FromHours(1) }; }
+
+    private void Edit(SignalType s)
+    {
+        Error = null; isNew = false; compMin = s.CompMin;
+        editing = new SignalType
+        {
+            Name = s.Name, Description = s.Description, LogMode = s.LogMode, ExcDev = s.ExcDev, ExcDevPct = s.ExcDevPct, ExcMax = s.ExcMax,
+            CompDev = s.CompDev, CompDevPct = s.CompDevPct, CompMin = s.CompMin, CompMax = s.CompMax, Step = s.Step,
+        };
+    }
+
+    private async Task Save()
+    {
+        editing!.CompMin = compMin ?? TimeSpan.Zero;
+        var name = editing.Name;
+        if (await RunAsync(() => Config.SaveSignalTypeAsync(Actor, editing, isNew), $"Saved signal type {name}.")) editing = null;
+    }
+
+    private async Task Delete(SignalType s)
+    {
+        if (await ConfirmAsync($"Delete signal type {s.Name}?"))
+            await RunAsync(() => Config.DeleteSignalTypeAsync(Actor, s.Name), $"Deleted signal type {s.Name}.");
+    }
+}

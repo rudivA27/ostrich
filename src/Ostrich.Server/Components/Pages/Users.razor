@@ -1,0 +1,120 @@
+@page "/users"
+@attribute [Authorize(Roles = Roles.Administrator)]
+@inherits OstrichPage
+@inject UserStore Store
+
+<PageTitle>Users and roles · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Users and roles</h1>
+    <button class="primary" @onclick="New">Add user</button>
+</div>
+<StatusBar Error="@(editing is null && pwUser is null ? Error : null)" Message="@Message" />
+
+<table class="grid">
+    <thead><tr><th>User name</th><th>Name</th><th>Email</th><th>Roles</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var u in items)
+        {
+            <tr class="@(u.Enabled ? "" : "disabled")">
+                <td><strong>@u.Username</strong></td>
+                <td>@u.DisplayName</td>
+                <td>@u.Email</td>
+                <td>@foreach (var r in u.Roles) { <span class="pill">@Roles.Label(r)</span> }</td>
+                <td>@(u.Enabled ? (u.MustChangePassword ? "Must change password" : "Active") : "Disabled")</td>
+                <td>@(u.LastLoginAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
+                <td class="actions">
+                    <button class="link" @onclick="() => Edit(u)">Edit</button>
+                    <button class="link" @onclick="() => ResetPassword(u)">Set password</button>
+                    @if (u.Username != Actor) { <button class="link danger" @onclick="() => Delete(u)">Delete</button> }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<h2>Roles</h2>
+<dl class="facts">
+    @foreach (var r in Roles.All)
+    {
+        <dt>@Roles.Label(r)</dt><dd>@Roles.Describe(r)</dd>
+    }
+</dl>
+
+<Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(editing?.UserId == 0 ? "Add user" : $"Edit {editing?.Username}")">
+    @if (editing is not null)
+    {
+        <StatusBar Error="@Error" />
+        <EditForm Model="editing" OnValidSubmit="Save" FormName="user">
+            <label>User name <InputText @bind-Value="editing.Username" autocomplete="off" /></label>
+            <label>Full name <InputText @bind-Value="editing.DisplayName" /></label>
+            <label>Email <InputText @bind-Value="editing.Email" type="email" /></label>
+            @if (editing.UserId == 0)
+            {
+                <label>Initial password (at least @UserStore.MinPasswordLength characters) <input type="password" @bind="newPassword" autocomplete="new-password" /></label>
+            }
+            <fieldset>
+                <legend>Roles</legend>
+                @foreach (var r in Roles.All)
+                {
+                    <label class="check"><input type="checkbox" checked="@editing.Roles.Contains(r)" @onchange="e => SetRole(r, (bool)e.Value!)" />
+                        <span><strong>@Roles.Label(r)</strong> <span class="muted">@Roles.Describe(r)</span></span></label>
+                }
+            </fieldset>
+            <label class="check"><InputCheckbox @bind-Value="editing.MustChangePassword" /> Must choose a new password at next sign-in</label>
+            <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Account enabled</label>
+            <div class="form-actions"><button type="submit" class="primary" disabled="@Busy">Save</button></div>
+        </EditForm>
+    }
+</Modal>
+
+<Modal Open="pwUser is not null" OpenChanged="_ => pwUser = null" Title="@($"Set password for {pwUser?.Username}")">
+    <StatusBar Error="@Error" />
+    <label>New password (at least @UserStore.MinPasswordLength characters) <input type="password" @bind="newPassword" autocomplete="new-password" /></label>
+    <label class="check"><input type="checkbox" @bind="mustChange" /> User must choose a new password at next sign-in</label>
+    <div class="form-actions"><button class="primary" @onclick="SavePassword" disabled="@Busy">Set password</button></div>
+</Modal>
+
+@code {
+    private List<AppUser> items = [];
+    private AppUser? editing, pwUser;
+    private string newPassword = "";
+    private bool mustChange = true;
+
+    protected override async Task LoadAsync() => items = await Store.GetAllAsync();
+
+    private void New() { Error = null; newPassword = ""; editing = new AppUser { Roles = [Roles.Viewer], MustChangePassword = true }; }
+
+    private void Edit(AppUser u)
+    {
+        Error = null;
+        editing = new AppUser { UserId = u.UserId, Username = u.Username, DisplayName = u.DisplayName, Email = u.Email, Roles = u.Roles, Enabled = u.Enabled, MustChangePassword = u.MustChangePassword };
+    }
+
+    private void SetRole(string role, bool on) =>
+        editing!.Roles = on ? editing.Roles.Append(role).Distinct().ToArray() : editing.Roles.Where(r => r != role).ToArray();
+
+    private async Task Save()
+    {
+        var u = editing!;
+        var ok = await RunAsync(() => u.UserId == 0 ? Store.CreateAsync(Actor, u, newPassword) : Store.UpdateAsync(Actor, u), $"Saved user {u.Username}.");
+        if (ok) { editing = null; newPassword = ""; }
+    }
+
+    private void ResetPassword(AppUser u) { Error = null; newPassword = ""; mustChange = u.Username != Actor; pwUser = u; }
+
+    private async Task SavePassword()
+    {
+        var u = pwUser!;
+        if (await RunAsync(() => Store.SetPasswordAsync(Actor, u.UserId, newPassword, mustChange), $"Password set for {u.Username}."))
+        {
+            pwUser = null;
+            newPassword = "";
+        }
+    }
+
+    private async Task Delete(AppUser u)
+    {
+        if (await ConfirmAsync($"Delete user {u.Username}? Disabling keeps their name in the audit trail readable; deleting cannot be undone."))
+            await RunAsync(() => Store.DeleteAsync(Actor, u.UserId), $"Deleted user {u.Username}.");
+    }
+}

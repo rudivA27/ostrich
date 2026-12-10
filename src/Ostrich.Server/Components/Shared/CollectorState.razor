@@ -1,0 +1,15 @@
+@{
+    var (cls, text) = Collector switch
+    {
+        { Enabled: false } => ("muted", "disabled"),
+        { ReportedAt: null } => ("muted", "not reported yet"),
+        { ReportedAt: { } at } when DateTime.UtcNow - at.ToUniversalTime() > TimeSpan.FromMinutes(5) => ("bad", "no contact"),
+        { State: "running" } => ("good", "running"),
+        { State: "degraded" } => ("warn", "degraded"),
+        _ => ("bad", Collector.State ?? "unknown"),
+    };
+}
+<span class="pill @cls" title="@Collector.LastError">@text</span>
+@code {
+    [Parameter, EditorRequired] public Collector Collector { get; set; } = default!;
+}

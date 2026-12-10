@@ -19,9 +19,10 @@ Phase 0 (foundations). See [docs/phase-0.md](docs/phase-0.md).
 | `src/Ostrich.Migrator` | `ostrich-migrate`: applies the migrations |
 | `src/Ostrich.Core` | Shared types (tag values, OPC UA status codes) |
 | `src/Ostrich.Collector` | Collector Windows service (host only in phase 0) |
-| `src/Ostrich.Server` | Server Windows service: API and admin back end (host only in phase 0) |
+| `src/Ostrich.Server` | Server Windows service: configuration web interface (users and roles, collectors, OPC UA sources, tags, deadbands, settings, audit log) |
 | `tools/Ostrich.LoadGen` | `ostrich-loadgen`: 40,000-tag load generator and database benchmark |
 | `clients/python` | `ostrich-py` Python client |
+| `installer/` | Windows installer (`OstrichSetup.exe`), see [installer/README.md](installer/README.md) |
 | `scripts/windows/` | Dev server setup and load-test scripts for Windows |
 | `scripts/dev/` | Optional Docker stack (TimescaleDB + OPC UA simulator) for Linux/macOS developers |
 | `tests/` | Unit tests and database integration tests |
@@ -31,7 +32,21 @@ Phase 0 (foundations). See [docs/phase-0.md](docs/phase-0.md).
 Windows Server 2022, Windows Server 2025 and Windows 11 Pro (64-bit), for both the
 Ostrich server and the collectors. Database: PostgreSQL 17 with TimescaleDB.
 
-## Getting started on Windows
+## Installing for testing
+
+Download `OstrichSetup-<version>.exe` from the latest GitHub release or the Installer workflow's
+artifacts, run it as an administrator and open <http://localhost:5080/>. Details:
+[installer/README.md](installer/README.md).
+
+## Running the configuration interface from source
+
+```bash
+docker compose -f scripts/dev/docker-compose.yml up -d timescaledb   # or any PostgreSQL 17 + TimescaleDB
+dotnet run --project src/Ostrich.Migrator -- --create-database --connection "Host=localhost;Username=postgres;Password=dev;Database=ostrich"
+dotnet run --project src/Ostrich.Server   # http://localhost:5080, uses appsettings.Development.json
+```
+
+## Getting started on Windows (developer server)
 
 From an elevated PowerShell prompt, with the .NET 10 SDK installed:
 
