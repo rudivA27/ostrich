@@ -13,7 +13,10 @@ public sealed class BackupWorker(BackupOptions options, ILogger<BackupWorker> lo
     private readonly BackupEngine _engine = new(options, logger);
     private DateTime _lastStatus;
     private DateTime _lastScheduleCheck;
-    private string? _lastTarget;
+
+    // Latest result of the WAL loop, read by the backup loop.
+    private volatile bool _targetOk;
+    private volatile bool _chainBroken;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -24,26 +27,37 @@ public sealed class BackupWorker(BackupOptions options, ILogger<BackupWorker> lo
         }
         var db = new BackupDb(options.ConnectionString);
         logger.LogInformation("Ostrich Backup {Version} started; WAL spool {Spool}", Version, BackupOptions.SpoolDirectory);
-        var cleaned = false;
+        try { db.FailStaleRuns(); }
+        catch (Exception ex) { logger.LogWarning(ex, "Could not tidy up interrupted backup runs"); }
+        // WAL shipping and status run in their own loop so a long backup or test restore never
+        // holds up the write-ahead log.
+        await Task.WhenAll(
+            LoopAsync("WAL shipping", () => ShipTickAsync(db, ct), ct),
+            LoopAsync("Backup", () => BackupTickAsync(db, ct), ct));
+    }
+
+    private async Task LoopAsync(string name, Func<Task> tick, CancellationToken ct)
+    {
+        await Task.Yield();
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (!cleaned) { db.FailStaleRuns(); cleaned = true; }
-                await TickAsync(db, ct);
+                await tick();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Backup service cycle failed");
+                logger.LogWarning(ex, "{Loop} cycle failed", name);
             }
-            await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            try { await Task.Delay(TimeSpan.FromSeconds(10), ct); }
+            catch (OperationCanceledException) { break; }
         }
     }
 
     public static string Version => typeof(BackupWorker).Assembly.GetName().Version?.ToString(3) ?? "?";
 
-    private async Task TickAsync(BackupDb db, CancellationToken ct)
+    private async Task ShipTickAsync(BackupDb db, CancellationToken ct)
     {
         var s = db.GetSettings();
         var spool = BackupOptions.SpoolDirectory;
@@ -103,17 +117,20 @@ public sealed class BackupWorker(BackupOptions options, ILogger<BackupWorker> lo
             });
             _lastStatus = DateTime.UtcNow;
         }
-        if (!active || targetError is not null) return;
-        if (_lastTarget != s.Target)
-        {
-            // A new backup folder starts with a full backup.
-            _lastTarget = s.Target;
-        }
+        _chainBroken = ship.ChainBroken;
+        _targetOk = active && targetError is null;
+    }
+
+    private async Task BackupTickAsync(BackupDb db, CancellationToken ct)
+    {
+        var s = db.GetSettings();
+        if (!s.Enabled || s.Target.Length == 0 || !_targetOk) return;
+        var chainBroken = _chainBroken;
 
         // Requests from the web interface come first.
         if (db.TakeRequest() is { } req)
         {
-            await RunAsync(db, s, req.Kind, req.RequestedBy, ship.ChainBroken, ct);
+            await RunAsync(db, s, req.Kind, req.RequestedBy, chainBroken, ct);
             return;
         }
         if (DateTime.UtcNow - _lastScheduleCheck < TimeSpan.FromMinutes(1)) return;
@@ -128,9 +145,9 @@ public sealed class BackupWorker(BackupOptions options, ILogger<BackupWorker> lo
         {
             var store = new BackupStore(s.Target);
             var hasFull = store.List().Any(b => b.Kind == "full");
-            var full = !hasFull || ship.ChainBroken || due.DayOfWeek == s.FullDay
+            var full = !hasFull || chainBroken || due.DayOfWeek == s.FullDay
                        || lastFull is null || DateTime.UtcNow - lastFull.Value > TimeSpan.FromDays(7.5);
-            await RunAsync(db, s, full ? "full" : "incremental", null, ship.ChainBroken, ct);
+            await RunAsync(db, s, full ? "full" : "incremental", null, chainBroken, ct);
 
             var lastConfig = db.LastOk("config");
             if (lastConfig is null || lastConfig.Value.ToLocalTime() < due) ExportConfig(db, s);

@@ -30,8 +30,15 @@ public sealed class PgTools(BackupOptions options)
 
         var output = new StringBuilder();
         using var p = new Process { StartInfo = psi };
-        p.OutputDataReceived += (_, e) => { if (e.Data is not null) lock (output) output.AppendLine(e.Data); };
-        p.ErrorDataReceived += (_, e) => { if (e.Data is not null) lock (output) output.AppendLine(e.Data); };
+        // pg_ctl start leaves postgres running with our output pipes inherited (Windows), so
+        // the pipes may never close: wait for the process itself, then briefly for its output.
+        var outDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        p.EnableRaisingEvents = true;
+        p.Exited += (_, _) => exited.TrySetResult();
+        p.OutputDataReceived += (_, e) => { if (e.Data is null) outDone.TrySetResult(); else lock (output) output.AppendLine(e.Data); };
+        p.ErrorDataReceived += (_, e) => { if (e.Data is null) errDone.TrySetResult(); else lock (output) output.AppendLine(e.Data); };
         if (!File.Exists(psi.FileName)) return new ToolResult(-1, $"{psi.FileName} not found. Check PgBin in {BackupOptions.OptionsPath}.");
         p.Start();
         p.BeginOutputReadLine();
@@ -40,7 +47,7 @@ public sealed class PgTools(BackupOptions options)
         cts.CancelAfter(timeout);
         try
         {
-            await p.WaitForExitAsync(cts.Token);
+            await exited.Task.WaitAsync(cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -48,7 +55,7 @@ public sealed class PgTools(BackupOptions options)
             if (ct.IsCancellationRequested) throw;
             return new ToolResult(-2, $"{tool} did not finish within {timeout}. {output}");
         }
-        p.WaitForExit(); // flush output events
+        await Task.WhenAny(Task.WhenAll(outDone.Task, errDone.Task), Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None));
         lock (output) return new ToolResult(p.ExitCode, output.ToString().Trim());
     }
 
