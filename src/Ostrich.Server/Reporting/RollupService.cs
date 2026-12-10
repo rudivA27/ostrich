@@ -55,12 +55,13 @@ public sealed class RollupService(NpgsqlDataSource dataSource, ILogger<RollupSer
         {
             // Share the time between the levels, so after an install with years of history the
             // hourly and daily rollups (which reports read) catch up alongside the minute ones.
-            var slice = budget / 4;
+            var slice = budget / 5;
             var behind = false;
             behind |= await AdvanceAsync(conn, "1h", DateTime.UtcNow + slice, ct);
             behind |= await AdvanceAsync(conn, "1d", DateTime.UtcNow + slice, ct);
             behind |= await AdvanceAsync(conn, "1m", DateTime.UtcNow + slice, ct);
             behind |= await RecalculateDirtyAsync(conn, DateTime.UtcNow + slice, ct);
+            behind |= await CalculatedTagsAsync(conn, DateTime.UtcNow + slice, ct);
             return behind;
         }
         finally
@@ -175,6 +176,8 @@ public sealed class RollupService(NpgsqlDataSource dataSource, ILogger<RollupSer
                 await conn.ExecuteAsync(
                     "DELETE FROM ostrich.rollup_dirty WHERE hour = @hour AND tag_id = ANY(@tags) AND marked_at <= @readAt",
                     new { hour = h.Hour, tags = h.Tags, readAt = h.ReadAt }, tx);
+                await conn.ExecuteAsync("SELECT ostrich.mark_calc_dirty(@tags, '1h', @hour, @end)",
+                    new { hour = h.Hour, end, tags = h.Tags }, tx);
                 await tx.CommitAsync(ct);
                 var day = await conn.ExecuteScalarAsync<DateTime>($"SELECT {BucketSql("1d", "@hour")}", new { hour = h.Hour });
                 if (!days.TryGetValue(day, out var set)) days[day] = set = [];
@@ -183,12 +186,98 @@ public sealed class RollupService(NpgsqlDataSource dataSource, ILogger<RollupSer
             foreach (var (day, tags) in days)
             {
                 await conn.ExecuteAsync(new CommandDefinition(@"
-                    SELECT ostrich.rollup_refresh('1d', @day, x.day_end, @tags)
+                    SELECT ostrich.rollup_refresh('1d', @day, x.day_end, @tags), ostrich.mark_calc_dirty(@tags, '1d', @day, x.day_end)
                     FROM (SELECT ((@day AT TIME ZONE ostrich.site_tz()) + interval '1 day') AT TIME ZONE ostrich.site_tz() AS day_end) x
                     WHERE x.day_end <= (SELECT done_until FROM ostrich.rollup_state WHERE level = '1d')",
                     new { day, tags = tags.ToArray() }, commandTimeout: 600, cancellationToken: ct));
             }
             logger.LogInformation("Recalculated rollups for {Hours} hour(s) with late or changed data", hours.Count);
+        }
+        return true;
+    }
+
+    // ---- Calculated tags ------------------------------------------------------------------------
+
+    private sealed class CalcDirty
+    {
+        public long Id { get; set; }
+        public int TagId { get; set; }
+        public string Level { get; set; } = "";
+        public DateTime FromTs { get; set; }
+        public DateTime ToTs { get; set; }
+    }
+
+    /// <summary>
+    /// Calculated tags follow their level: every bucket the level has finished is worked out from
+    /// the inputs' reported rollups; ranges marked dirty (inputs recalculated or corrected, new
+    /// formula version) are worked out again.
+    /// </summary>
+    private async Task<bool> CalculatedTagsAsync(NpgsqlConnection conn, DateTime deadline, CancellationToken ct)
+    {
+        var cat = await CalcCatalog.LoadAsync(conn);
+        var behind = false;
+        foreach (var level in new[] { "1h", "1d" })
+        {
+            while (DateTime.UtcNow < deadline)
+            {
+                var (done, calcDone) = await conn.QuerySingleAsync<(DateTime?, DateTime?)>(@"
+                    SELECT (SELECT done_until FROM ostrich.rollup_state WHERE level = @level),
+                           (SELECT done_until FROM ostrich.rollup_state WHERE level = 'calc_' || @level)", new { level });
+                if (done is null) break;
+                if (cat.Tags.Count == 0 || calcDone > done)
+                {
+                    // Nothing to calculate, or the level was rewound: follow it.
+                    if (calcDone != done) await SetDoneAsync(conn, "calc_" + level, done.Value);
+                    if (cat.Tags.Count == 0) break;
+                    continue;
+                }
+                var from = calcDone ?? await conn.ExecuteScalarAsync<DateTime?>($"SELECT min(bucket) FROM ostrich.calc_{level}") ?? done.Value;
+                if (from >= done) break;
+                var to = from + (level == "1h" ? TimeSpan.FromDays(7) : TimeSpan.FromDays(370));
+                if (to > done) to = done.Value;
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await cat.RefreshAsync(conn, tx, cat.Tags.Keys.ToList(), level, from, to, ct);
+                await conn.ExecuteAsync("UPDATE ostrich.rollup_state SET done_until = @to, updated_at = now(), last_error = NULL WHERE level = @level",
+                    new { level = "calc_" + level, to }, tx);
+                await tx.CommitAsync(ct);
+                behind = to < done;
+            }
+        }
+        if (cat.Tags.Count == 0)
+        {
+            await conn.ExecuteAsync("DELETE FROM ostrich.calc_dirty");
+            return behind;
+        }
+        // Dirty ranges, deepest tags last so they read fresh values.
+        while (DateTime.UtcNow < deadline)
+        {
+            var dirty = (await conn.QueryAsync<CalcDirty>(
+                "SELECT id, tag_id, level, from_ts, to_ts FROM ostrich.calc_dirty ORDER BY id LIMIT 200")).ToList();
+            if (dirty.Count == 0) return behind;
+            var limits = (await conn.QueryAsync<(string, DateTime?)>(
+                "SELECT level, done_until FROM ostrich.rollup_state WHERE level IN ('calc_1h', 'calc_1d')")).ToDictionary(x => x.Item1[5..], x => x.Item2);
+            foreach (var d in dirty.OrderBy(d => cat.Depth(d.TagId)).ThenBy(d => d.Id))
+            {
+                if (DateTime.UtcNow >= deadline) return true;
+                var limit = limits.GetValueOrDefault(d.Level);
+                var end = d.ToTs < limit ? d.ToTs : limit ?? d.FromTs;
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                if (!cat.IsCalc(d.TagId) || d.FromTs >= end)
+                {
+                    // Beyond what is calculated yet (the job gets there on its own), or not a calculated tag.
+                    await conn.ExecuteAsync("DELETE FROM ostrich.calc_dirty WHERE id = @id", new { d.Id }, tx);
+                }
+                else
+                {
+                    var chunkEnd = d.FromTs + (d.Level == "1h" ? TimeSpan.FromDays(31) : TimeSpan.FromDays(3700));
+                    if (chunkEnd > end) chunkEnd = end;
+                    await cat.RefreshAsync(conn, tx, [d.TagId], d.Level, d.FromTs, chunkEnd, ct);
+                    if (chunkEnd >= end) await conn.ExecuteAsync("DELETE FROM ostrich.calc_dirty WHERE id = @id", new { d.Id }, tx);
+                    else await conn.ExecuteAsync("UPDATE ostrich.calc_dirty SET from_ts = @chunkEnd WHERE id = @id", new { d.Id, chunkEnd }, tx);
+                }
+                await tx.CommitAsync(ct);
+            }
+            logger.LogDebug("Recalculated {Count} calculated-tag range(s)", dirty.Count);
         }
         return true;
     }

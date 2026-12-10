@@ -50,7 +50,7 @@ public sealed record RollupLevelState(string Level, DateTime? DoneUntil, DateTim
 
 public sealed record RollupStatus(IReadOnlyList<RollupLevelState> Levels, long DirtyHours, long ReviewCount, DateTime? FirstData);
 
-public sealed record TagRef(int TagId, string Name, string? Unit, string? Description, bool HasTotal)
+public sealed record TagRef(int TagId, string Name, string? Unit, string? Description, bool HasTotal, bool IsCalc)
 {
     /// <summary>Unit of the total: m3 for a flow in m3/h, the unit itself for a counter.</summary>
     public string? TotalUnit => Unit is null ? null : System.Text.RegularExpressions.Regex.Replace(Unit, @"\s*/\s*(h|hr|hrs|hour|hours|uur|min|mins|minute|minutes|s|sec|secs|second|seconds|d|day|days|dag)\s*$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -82,8 +82,13 @@ public sealed class ReportRepository(Db db)
     {
         await using var c = await db.OpenAsync();
         return (await c.QueryAsync<TagRef>(@"
-            SELECT tag_id, name, unit, description, is_counter OR ostrich.rate_seconds(unit, rate_period) IS NOT NULL AS has_total
-            FROM ostrich.tag WHERE tag_id = ANY(@ids) ORDER BY array_position(@ids, tag_id)", new { ids = ids.ToArray() })).ToList();
+            SELECT t.tag_id, t.name, t.unit, t.description,
+                   CASE WHEN f.result IS NOT NULL THEN f.result = 'total'
+                        ELSE t.is_counter OR ostrich.rate_seconds(t.unit, t.rate_period) IS NOT NULL END AS has_total,
+                   f.result IS NOT NULL AS is_calc
+            FROM ostrich.tag t
+            LEFT JOIN LATERAL (SELECT result FROM ostrich.tag_formula f WHERE f.tag_id = t.tag_id ORDER BY version DESC LIMIT 1) f ON true
+            WHERE t.tag_id = ANY(@ids) ORDER BY array_position(@ids, t.tag_id)", new { ids = ids.ToArray() })).ToList();
     }
 
     /// <summary>
@@ -102,10 +107,28 @@ public sealed class ReportRepository(Db db)
             FROM ostrich.report_{level} WHERE tag_id = ANY(@ids) AND bucket >= @from AND bucket < @to
             ORDER BY bucket, tag_id", new { ids, from, to }, commandTimeout: 120)).ToList();
         if (!includeOpen) return rows;
+        var cat = await CalcCatalog.LoadAsync(c);
+        var calcIds = ids.Where(cat.IsCalc).ToList();
+        if (calcIds.Count > 0)
+        {
+            // Calculated tags: buckets not stored yet are worked out now from their inputs.
+            var calcDone = await c.ExecuteScalarAsync<DateTime?>("SELECT done_until FROM ostrich.rollup_state WHERE level = 'calc_' || @level", new { level });
+            var calcFrom = calcDone is { } cd && cd > from ? cd : from;
+            var calcTo = to < DateTime.UtcNow ? to : DateTime.UtcNow;
+            if (calcFrom < calcTo)
+            {
+                var inputs = await GetRowsAsync(cat.RawInputs(calcIds), level, calcFrom, calcTo);
+                var open = cat.EvaluateAll(cat.Closure(calcIds), inputs).Where(r => calcIds.Contains(r.TagId)).ToList();
+                foreach (var r in open) r.Partial = true;
+                rows.RemoveAll(r => calcIds.Contains(r.TagId) && r.Bucket >= calcFrom);
+                rows.AddRange(open);
+            }
+            ids = ids.Where(i => !cat.IsCalc(i)).ToArray();
+        }
         var done = await c.ExecuteScalarAsync<DateTime?>("SELECT done_until FROM ostrich.rollup_state WHERE level = @level", new { level });
         var openFrom = done is { } d && d > from ? d : from;
         var openTo = to < DateTime.UtcNow ? to : DateTime.UtcNow;
-        if (openFrom < openTo)
+        if (openFrom < openTo && ids.Length > 0)
         {
             var width = level == "1h" ? "1 hour" : "1 day";
             var open = await c.QueryAsync<RollupRow>($@"
@@ -114,11 +137,24 @@ public sealed class ReportRepository(Db db)
                 FROM ostrich.calc_rollup(@ids, @openFrom, @openTo, interval '{width}', ostrich.site_tz(),
                                          {(level == "1d" ? "ostrich.day_offset()" : "interval '0'")})",
                 new { ids, openFrom, openTo }, commandTimeout: 120);
-            rows.RemoveAll(r => r.Bucket >= openFrom);
+            rows.RemoveAll(r => r.Bucket >= openFrom && ids.Contains(r.TagId));
             rows.AddRange(open);
-            rows.Sort((a, b) => a.Bucket != b.Bucket ? a.Bucket.CompareTo(b.Bucket) : a.TagId.CompareTo(b.TagId));
         }
+        rows.Sort((a, b) => a.Bucket != b.Bucket ? a.Bucket.CompareTo(b.Bucket) : a.TagId.CompareTo(b.TagId));
         return rows;
+    }
+
+    /// <summary>
+    /// For summaries of calculated "value" tags (ratios, averages): the catalog and the rows of
+    /// the measured tags they read, so the summary can be worked out from combined inputs.
+    /// </summary>
+    public async Task<(CalcCatalog Catalog, List<RollupRow> InputRows)> GetCalcInputsAsync(IReadOnlyCollection<int> tagIds, string level, DateTime from, DateTime to)
+    {
+        await using var c = await db.OpenAsync();
+        var cat = await CalcCatalog.LoadAsync(c);
+        var calc = tagIds.Where(t => cat.IsCalc(t) && cat.ResultField(t) == "avg").ToList();
+        if (calc.Count == 0) return (cat, []);
+        return (cat, await GetRowsAsync(cat.RawInputs(calc), level, from, to));
     }
 
     /// <summary>Combines rows into one per key (for example per month): totals add, averages are time-weighted.</summary>
@@ -206,7 +242,7 @@ public sealed class ReportRepository(Db db)
     {
         await using var c = await db.OpenAsync();
         var levels = (await c.QueryAsync<RollupLevelState>(
-            "SELECT level, done_until, updated_at, last_error FROM ostrich.rollup_state ORDER BY array_position(ARRAY['1m','1h','1d'], level)")).ToList();
+            "SELECT level, done_until, updated_at, last_error FROM ostrich.rollup_state ORDER BY array_position(ARRAY['1m','1h','1d','calc_1h','calc_1d'], level)")).ToList();
         var dirty = await c.ExecuteScalarAsync<long>("SELECT count(*) FROM ostrich.rollup_dirty");
         var review = await c.ExecuteScalarAsync<long>("SELECT count(*) FROM ostrich.rollup_edit_review");
         var first = await c.ExecuteScalarAsync<DateTime?>("SELECT ts FROM ostrich.tag_value ORDER BY ts LIMIT 1");

@@ -1,0 +1,275 @@
+@page "/calculated-tags"
+@attribute [Authorize(Roles = Roles.Viewer)]
+@inherits OstrichPage
+@using Ostrich.Server.Reporting
+@inject CalcTagRepository Calc
+@inject ConfigRepository Config
+@inject ReportRepository Reports
+
+<PageTitle>Calculated tags · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Calculated tags</h1>
+    @if (CanEdit) { <button class="primary" @onclick="New">New calculated tag</button> }
+</div>
+<p class="muted">Hourly and daily values worked out from other tags' rollups, for example total production of two
+    lines or energy per tonne. They appear in Reports, the API and SQL like any tag, can be corrected, and every
+    change of formula is kept as a version.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+<table class="grid">
+    <thead><tr><th>Tag</th><th>Formula</th><th>Result</th><th>Unit</th><th>Version</th><th>Changed</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var t in list)
+        {
+            <tr>
+                <td><strong>@t.Name</strong><div class="muted small">@t.Description</div></td>
+                <td class="mono">@t.Formula</td>
+                <td>@(t.Result == "total" ? "Total" : "Value")</td>
+                <td>@t.Unit</td>
+                <td>@t.Version</td>
+                <td>@t.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") by @t.CreatedBy</td>
+                <td class="actions">
+                    <a class="button small" href="reports?tags=@t.TagId">Report</a>
+                    <button class="small" @onclick="() => Open(t)">@(CanEdit ? "Change" : "Details")</button>
+                </td>
+            </tr>
+        }
+        @if (list.Count == 0) { <tr><td colspan="7" class="empty">No calculated tags yet.</td></tr> }
+    </tbody>
+</table>
+
+<Modal @bind-Open="editing" Title="@(current is null ? "New calculated tag" : current.Name)" Wide="true">
+    <div class="form-grid">
+        @if (current is null)
+        {
+            <label>Name <input @bind="name" placeholder="e.g. Plant.Tonnes" /></label>
+        }
+        <label>Description <input @bind="description" disabled="@(!CanEdit)" placeholder="e.g. Total production, lines 1 and 2" /></label>
+        <label>Unit <input @bind="unit" disabled="@(!CanEdit)" placeholder="e.g. t, kWh/t" /></label>
+        <label>Area <input @bind="area" disabled="@(!CanEdit)" placeholder="e.g. Plant1" /></label>
+        <label>Result is
+            <select @bind="result" disabled="@(!CanEdit)">
+                <option value="total">a total (adds up over hours, days and the year: tonnes, kWh)</option>
+                <option value="value">a value (an average or ratio: kWh per tonne, efficiency %)</option>
+            </select>
+        </label>
+    </div>
+    <label class="block">Formula
+        <textarea class="mono" rows="3" @bind="formula" @bind:event="oninput" disabled="@(!CanEdit)"
+                  placeholder="[Line1.Tonnes] + [Line2.Tonnes]"></textarea>
+    </label>
+    @if (CanEdit)
+    {
+        <div class="suggest">
+            <input type="search" placeholder="Insert a tag: type part of its name" @bind="query" @bind:event="oninput" @bind:after="Suggest" />
+            @if (suggestions.Count > 0)
+            {
+                <ul>
+                    @foreach (var t in suggestions)
+                    {
+                        <li @onclick="() => Insert(t)"><strong>@t.Name</strong> <span class="muted">@t.Unit @t.Description</span></li>
+                    }
+                </ul>
+            }
+        </div>
+        <details class="help">
+            <summary>How to write a formula</summary>
+            <ul>
+                <li>Tags in square brackets: <code>[Line1.Tonnes]</code> gives its total when it has one (counters and rates such as t/h), otherwise its time-weighted average.</li>
+                <li>Pick a field: <code>[Kiln.Temp].max</code>, <code>.min</code>, <code>.avg</code>, <code>.total</code>, <code>.first</code>, <code>.last</code>.</li>
+                <li><code>+ - * / ^</code>, brackets, <code>hours</code> (length of the hour or day, e.g. <code>[Line1.Tonnes] / hours</code> = average t/h).</li>
+                <li>Functions: <code>abs</code>, <code>sqrt</code>, <code>round(x, 2)</code>, <code>min(a, b)</code>, <code>max(a, b)</code>,
+                    <code>if([Pump.Running].avg &gt; 0.5, 1, 0)</code>, <code>nz([Line2.Tonnes])</code> (missing counts as 0).</li>
+                <li>A missing input or a division by zero leaves the hour or day empty.</li>
+                <li>Ratios such as <code>[Mill.kWh] / [Mill.Tonnes]</code> are worked out per hour and per day, and for months and
+                    the year from the totals, so they are never an average of daily ratios.</li>
+            </ul>
+        </details>
+        @if (current is not null)
+        {
+            <div class="form-grid">
+                <label>The new formula applies to
+                    <select @bind="applyAll">
+                        <option value="true">all history (recalculate everything)</option>
+                        <option value="false">from a date on (earlier values keep the old formula)</option>
+                    </select>
+                </label>
+                @if (applyAll == "false")
+                {
+                    <label>From (start of the production day) <input type="date" @bind="validFrom" /></label>
+                }
+                <label style="grid-column: 1 / -1">Reason (kept in the history) <input @bind="reason" placeholder="e.g. Line 3 added to plant total" /></label>
+            </div>
+        }
+        <div class="form-actions left">
+            <button disabled="@Busy" @onclick="Preview">Try it (last 14 days)</button>
+            @if (current is null) { <button class="primary" disabled="@Busy" @onclick="Create">Create</button> }
+            else
+            {
+                <button class="primary" disabled="@Busy" @onclick="SaveVersion">Save as version @(versions.Count + 1)</button>
+                <button disabled="@Busy" @onclick="SaveDetails">Save description and unit only</button>
+            }
+        </div>
+    }
+    @if (formError is not null) { <div class="alert error">@formError</div> }
+    @if (preview is not null)
+    {
+        <h3>Daily values, last 14 days <span class="muted small">(not saved)</span></h3>
+        <table class="grid compact">
+            <thead><tr>@foreach (var p in preview) { <th>@Local(p.Bucket).ToString("dd MMM")</th> }</tr></thead>
+            <tbody><tr>@foreach (var p in preview) { <td class="num">@Formula.Show(p.Value)</td> }</tr></tbody>
+        </table>
+    }
+    @if (versions.Count > 0)
+    {
+        <h3>History</h3>
+        <table class="grid compact">
+            <thead><tr><th>Version</th><th>Formula</th><th>Result</th><th>Applies from</th><th>Reason</th><th>By</th><th>When</th></tr></thead>
+            <tbody>
+                @foreach (var v in versions)
+                {
+                    <tr>
+                        <td>@v.Version</td>
+                        <td class="mono">@v.Formula</td>
+                        <td>@(v.Result == "total" ? "Total" : "Value")</td>
+                        <td>@(v.ValidFrom is { } f ? Local(f).ToString("yyyy-MM-dd HH:mm") : "all history")</td>
+                        <td>@v.Reason</td>
+                        <td>@v.CreatedBy</td>
+                        <td>@v.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</Modal>
+
+@code {
+    private List<CalcTagInfo> list = [];
+    private ReportRepository.Site? site;
+    private bool editing;
+    private CalcTagInfo? current;
+    private string name = "", formula = "", result = "total", reason = "", applyAll = "true", query = "";
+    private string? description, unit, area, formError;
+    private DateTime validFrom = DateTime.Today;
+    private List<Tag> suggestions = [];
+    private List<PreviewRow>? preview;
+    private List<FormulaVersion> versions = [];
+
+    private bool CanEdit => User.IsInRole(Roles.Engineer);
+
+    protected override async Task LoadAsync()
+    {
+        site ??= await Reports.GetSiteAsync();
+        list = await Calc.GetAllAsync();
+    }
+
+    private DateTime Local(DateTime utc) =>
+        site is null ? utc.ToLocalTime() : TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), site.Zone);
+
+    private void New()
+    {
+        current = null;
+        name = formula = reason = query = "";
+        description = unit = area = formError = null;
+        result = "total";
+        preview = null;
+        versions = [];
+        editing = true;
+    }
+
+    private async Task Open(CalcTagInfo t)
+    {
+        current = t;
+        formula = t.Formula;
+        result = t.Result;
+        description = t.Description;
+        unit = t.Unit;
+        area = t.Area;
+        reason = query = "";
+        applyAll = "true";
+        validFrom = DateTime.Today;
+        formError = null;
+        preview = null;
+        versions = await Calc.GetVersionsAsync(t.TagId);
+        editing = true;
+    }
+
+    private async Task Suggest()
+    {
+        if (query.Trim().Length < 1) { suggestions = []; return; }
+        var page = await Config.GetTagsAsync(new TagQuery(query, PageSize: 12));
+        suggestions = page.Items.Where(t => t.DataType != "string" && t.TagId != current?.TagId).ToList();
+    }
+
+    private void Insert(Tag t)
+    {
+        formula = (formula.TrimEnd() + (formula.Trim().Length == 0 || formula.TrimEnd().EndsWith('(') ? "" : " + ") + $"[{t.Name}]").TrimStart();
+        query = "";
+        suggestions = [];
+    }
+
+    private async Task<bool> Guard(Func<Task> work)
+    {
+        formError = null;
+        Busy = true;
+        try
+        {
+            await work();
+            return true;
+        }
+        catch (ValidationException ex) { formError = ex.Message; return false; }
+        catch (Exception ex) { formError = DbErrors.Describe(ex); return false; }
+        finally { Busy = false; }
+    }
+
+    private async Task Preview()
+    {
+        if (site is null) return;
+        var today = ReportPeriod.Today(site);
+        var p = new ReportPeriod("day", today, site);
+        var from = p.FromUtc.AddDays(-13);
+        await Guard(async () => preview = await Calc.PreviewAsync(formula, result, "1d", from, DateTime.UtcNow, current?.TagId));
+    }
+
+    private async Task Create()
+    {
+        if (await Guard(() => Calc.CreateAsync(Actor, name, description, unit, area, formula, result, "Created")))
+        {
+            editing = false;
+            Message = $"Calculated tag '{name.Trim()}' created. Its hourly and daily values are being worked out from history now.";
+            await LoadAsync();
+        }
+    }
+
+    private async Task SaveVersion()
+    {
+        if (current is null || site is null) return;
+        DateTime? from = null;
+        if (applyAll == "false")
+        {
+            var start = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(validFrom.Date + site.DayStart, DateTimeKind.Unspecified), site.Zone);
+            from = DateTime.SpecifyKind(start, DateTimeKind.Utc);
+        }
+        if (await Guard(async () =>
+            {
+                await Calc.UpdateDetailsAsync(Actor, current.TagId, description, unit, area);
+                await Calc.AddVersionAsync(Actor, current.TagId, formula, result, from, reason);
+            }))
+        {
+            editing = false;
+            Message = $"'{current.Name}' saved as version {versions.Count + 1}; values are being recalculated.";
+            await LoadAsync();
+        }
+    }
+
+    private async Task SaveDetails()
+    {
+        if (current is null) return;
+        if (await Guard(() => Calc.UpdateDetailsAsync(Actor, current.TagId, description, unit, area)))
+        {
+            editing = false;
+            Message = $"'{current.Name}' saved.";
+            await LoadAsync();
+        }
+    }
+}

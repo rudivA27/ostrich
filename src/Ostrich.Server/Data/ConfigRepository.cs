@@ -80,6 +80,7 @@ public sealed class ConfigRepository(Db db)
                    (SELECT count(*) FROM ostrich.tag t WHERE t.source_id = s.source_id)::int AS tag_count,
                    s.settings::text AS settings
             FROM ostrich.source s LEFT JOIN ostrich.collector c USING (collector_id)
+            WHERE s.kind <> 'calc' -- the built-in source of calculated tags is managed on its own page
             ORDER BY s.name");
         return rows.Select(r => new Source
         {

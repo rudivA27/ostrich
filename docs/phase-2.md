@@ -30,6 +30,12 @@ external drive or NAS. Raw values are never changed, replaced or deleted.
   detail table, correction dialog with version history, CSV export.
 - [x] Rollups and corrections page: rollup job status, review list, correction history (CSV),
   engineers can request a recalculation for tags and a period.
+- [x] Calculated tags (custom rollups): hourly and daily values from a formula over other tags'
+  reported rollups, e.g. `[Line1.Tonnes] + [Line2.Tonnes]` or `[Mill.kWh] / [Mill.Tonnes]`. Engineers
+  create and change them on the *Calculated tags* page (try a formula on the last 14 days first).
+  Every change is an append-only version with who, when, why and from when it applies (all
+  history, or from a date so earlier values keep the old formula). They follow corrections and
+  late data of their inputs, can read other calculated tags, and can be corrected themselves.
 - [x] SQL functions for everyone with a SQL login: `history`, `interpolated`, `snapshot`,
   `aggregate`, `totalise`, `report` (see below). Read-only SQL logins per user (Account page),
   following the user's roles; disabled automatically when the user is disabled.
@@ -66,6 +72,21 @@ SELECT * FROM ostrich.report(ARRAY['L1.Flow'], '2026-01-01', now(), '1d', 'repor
 Views for BI tools: `ostrich.v_report_1h`, `v_report_1d`, `v_agg_1m`, `v_agg_1h`, `v_agg_1d`,
 `v_rollup_edit` (tag names and local times included).
 
+## Calculated tags
+
+Formula syntax: tags in square brackets, `[Line1.Tonnes]` (its total if it is a counter or a rate,
+otherwise its time-weighted average) or with a field: `[Kiln.Temp].max` (`.total .avg .min .max
+.first .last`). Operators `+ - * / ^`, brackets, comparisons, `and`, `or`, `not`; `hours` = length
+of the hour or day; functions `abs`, `sqrt`, `round(x, n)`, `min(...)`, `max(...)`,
+`if(cond, a, b)`, `nz(x[, default])`. A missing input or a division by zero leaves the bucket empty.
+
+*Result is a total* (tonnes, kWh): months and the year add up the days. *Result is a value*
+(kWh/t, %): each hour and day is worked out from that period's inputs, and months and the year
+from the inputs' totals, so a ratio is never an average of daily ratios.
+
+Formulas are parsed by the Ostrich server; formula text never reaches SQL. History is in
+`ostrich.tag_formula` / `ostrich.v_tag_formula` (append-only).
+
 ## Power BI / Excel
 
 Account page > *SQL, Python and Power BI access*: set a SQL password, then in Power BI choose
@@ -75,6 +96,7 @@ Account page > *SQL, Python and Power BI access*: set a SQL password, then in Po
 ## Notes and known limits
 
 - Rollups cover numeric tags (double, long, bool). String tags have no rollups.
+- Calculated tags exist at hourly and daily level (no raw values, no 1-minute rollups, nothing on the Trend page).
 - Corrections are on hourly and daily rows. 1-minute rollups are calculated only.
 - Time zones with a non-whole-hour offset (e.g. India) compute days from raw data, which is slower.
 - API and web interface are plain HTTP on the site network in this phase.

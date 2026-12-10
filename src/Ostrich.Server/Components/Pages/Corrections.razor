@@ -122,9 +122,9 @@
         : level == "1d" ? "day " + DateOnly.FromDateTime(Local(bucket) - site.DayStart).ToString("yyyy-MM-dd")
         : "hour " + Local(bucket).ToString("yyyy-MM-dd HH:mm");
 
-    private static string LevelName(string l) => l switch { "1m" => "Minute rollups", "1h" => "Hourly rollups", _ => "Daily rollups" };
+    private static string LevelName(string l) => l switch { "1m" => "Minute rollups", "1h" => "Hourly rollups", "calc_1h" => "Calculated tags, hourly", "calc_1d" => "Calculated tags, daily", _ => "Daily rollups" };
 
-    private static TimeSpan Expected(string l) => l switch { "1m" => TimeSpan.FromMinutes(5), "1h" => TimeSpan.FromHours(2), _ => TimeSpan.FromDays(2) };
+    private static TimeSpan Expected(string l) => l switch { "1m" => TimeSpan.FromMinutes(5), "1h" or "calc_1h" => TimeSpan.FromHours(2), _ => TimeSpan.FromDays(2) };
 
     private static string Num(double? v) => v is { } d ? d.ToString(Math.Abs(d) >= 1000 ? "N0" : "0.###", CultureInfo.CurrentCulture) : "—";
 

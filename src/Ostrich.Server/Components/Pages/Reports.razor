@@ -275,11 +275,18 @@ else if (period is not null)
         cells = [];
         summary = [];
         if (tags.Count == 0) return;
-        var rows = await Repo.GetRowsAsync(tags.Select(t => t.TagId).ToList(), period.Level, period.FromUtc, period.ToUtc);
+        var ids = tags.Select(t => t.TagId).ToList();
+        var rows = await Repo.GetRowsAsync(ids, period.Level, period.FromUtc, period.ToUtc);
+        // Calculated ratios and averages are summarised from their combined inputs.
+        var (cat, inputRows) = tags.Any(t => t.IsCalc && !t.HasTotal)
+            ? await Repo.GetCalcInputsAsync(ids, period.Level, period.FromUtc, period.ToUtc)
+            : (null, []);
+        RollupRow Sum(IReadOnlyCollection<RollupRow> g) =>
+            cat is not null && cat.IsCalc(g.First().TagId) ? cat.Combine(g.First().TagId, g, inputRows) ?? ReportRepository.Combine(g) : ReportRepository.Combine(g);
         foreach (var g in rows.GroupBy(r => (period.RowKey(r.Bucket), r.TagId)))
-            cells[g.Key] = kind == "year" ? ReportRepository.Combine(g) : g.First();
+            cells[g.Key] = kind == "year" ? Sum(g.ToList()) : g.First();
         keys = cells.Keys.Select(k => k.Item1).Distinct().Order().ToList();
-        foreach (var g in rows.GroupBy(r => r.TagId)) summary[g.Key] = ReportRepository.Combine(g);
+        foreach (var g in rows.GroupBy(r => r.TagId)) summary[g.Key] = Sum(g.ToList());
         drawPending = true;
     }
 

@@ -41,6 +41,7 @@ builder.Services.AddSingleton<ValueWriter>();
 builder.Services.AddSingleton<CommandBroker>();
 builder.Services.AddSingleton<HistoryRepository>();
 builder.Services.AddSingleton<ReportRepository>();
+builder.Services.AddSingleton<CalcTagRepository>();
 builder.Services.AddSingleton<ApiKeyStore>();
 builder.Services.AddSingleton<SqlLoginStore>();
 builder.Services.AddSingleton<BackupRepository>();
