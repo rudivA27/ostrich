@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ostrich.Migrator\Ostrich.Migrator.csproj" />
+    <ProjectReference Include="..\..\src\Ostrich.Server\Ostrich.Server.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,72 @@
+@page "/collectors"
+@attribute [Authorize(Roles = Roles.Engineer)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+
+<PageTitle>Collectors · Ostrich</PageTitle>
+<div class="page-head">
+    <h1>Collectors</h1>
+    <button class="primary" @onclick="New">Add collector</button>
+</div>
+<p class="muted">A collector is the Ostrich Collector Windows service on a SCADA or OPC UA server. It reads its data sources, buffers values on disk if the network or database is down, and writes them to this server.</p>
+<StatusBar Error="@(editing is null ? Error : null)" Message="@Message" />
+
+<table class="grid">
+    <thead><tr><th>Name</th><th>Host</th><th>Sources</th><th>State</th><th>Last report</th><th>Version</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var c in items)
+        {
+            <tr>
+                <td><strong>@c.Name</strong></td>
+                <td>@c.Host</td>
+                <td>@c.SourceCount</td>
+                <td><CollectorState Collector="c" /></td>
+                <td>@(c.ReportedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "never")</td>
+                <td>@c.Version</td>
+                <td class="actions">
+                    <button class="link" @onclick="() => Edit(c)">Edit</button>
+                    <button class="link danger" @onclick="() => Delete(c)">Delete</button>
+                </td>
+            </tr>
+        }
+        @if (items.Count == 0)
+        {
+            <tr><td colspan="7" class="empty">No collectors yet.</td></tr>
+        }
+    </tbody>
+</table>
+
+<Modal Open="editing is not null" OpenChanged="_ => editing = null" Title="@(editing?.CollectorId == 0 ? "Add collector" : "Edit collector")">
+    @if (editing is not null)
+    {
+        <StatusBar Error="@Error" />
+        <EditForm Model="editing" OnValidSubmit="Save" FormName="collector">
+            <label>Name <InputText @bind-Value="editing.Name" placeholder="e.g. WINCC01" /></label>
+            <label>Host (computer name or IP) <InputText @bind-Value="editing.Host" placeholder="e.g. wincc01.plant.local" /></label>
+            <label class="check"><InputCheckbox @bind-Value="editing.Enabled" /> Enabled</label>
+            <div class="form-actions"><button type="submit" class="primary" disabled="@Busy">Save</button></div>
+        </EditForm>
+    }
+</Modal>
+
+@code {
+    private List<Collector> items = [];
+    private Collector? editing;
+
+    protected override async Task LoadAsync() => items = await Config.GetCollectorsAsync();
+
+    private void New() { Error = null; editing = new Collector(); }
+    private void Edit(Collector c) { Error = null; editing = new Collector { CollectorId = c.CollectorId, Name = c.Name, Host = c.Host, Enabled = c.Enabled }; }
+
+    private async Task Save()
+    {
+        var name = editing!.Name;
+        if (await RunAsync(() => Config.SaveCollectorAsync(Actor, editing), $"Saved collector {name}.")) editing = null;
+    }
+
+    private async Task Delete(Collector c)
+    {
+        if (await ConfirmAsync($"Delete collector {c.Name}?"))
+            await RunAsync(() => Config.DeleteCollectorAsync(Actor, c.CollectorId), $"Deleted collector {c.Name}.");
+    }
+}

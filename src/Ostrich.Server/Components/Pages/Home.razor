@@ -1,0 +1,112 @@
+@page "/"
+@attribute [Authorize]
+@inherits OstrichPage
+@inject ConfigRepository Config
+
+<PageTitle>Overview · Ostrich</PageTitle>
+<h1>@(o?.SiteName ?? "Overview")</h1>
+<StatusBar Error="@Error" />
+
+@if (o is not null)
+{
+    <div class="tiles">
+        <div class="tile">
+            <div class="tile-label">Tags</div>
+            <div class="tile-value">@o.Tags.ToString("N0")</div>
+            <div class="tile-sub">@o.EnabledTags.ToString("N0") enabled</div>
+        </div>
+        <div class="tile @(overLimit ? "bad" : "")">
+            <div class="tile-label">Licence</div>
+            <div class="tile-value">@o.LicenceTier</div>
+            <div class="tile-sub">@(o.LicenceLimit is { } l ? $"{o.EnabledTags:N0} of {l:N0} tags" : "No tag limit")</div>
+        </div>
+        <div class="tile">
+            <div class="tile-label">Data sources</div>
+            <div class="tile-value">@o.Sources</div>
+            <div class="tile-sub">@o.Collectors collector(s)</div>
+        </div>
+        <div class="tile">
+            <div class="tile-label">Raw history</div>
+            <div class="tile-value">@Bytes(o.RawBytes)</div>
+            <div class="tile-sub">~@o.RawRowsEstimate.ToString("N0") values</div>
+        </div>
+    </div>
+    @if (overLimit)
+    {
+        <div class="alert warn">More tags are enabled than the @o.LicenceTier licence covers. Collection carries on; please upgrade the licence.</div>
+    }
+
+    @if (collectors.Count > 0)
+    {
+        <h2>Collectors</h2>
+        <table class="grid">
+            <thead><tr><th>Name</th><th>Host</th><th>State</th><th>Last report</th><th class="num">Values/s</th><th class="num">Buffered</th></tr></thead>
+            <tbody>
+                @foreach (var c in collectors)
+                {
+                    <tr>
+                        <td>@c.Name</td><td>@c.Host</td>
+                        <td><CollectorState Collector="c" /></td>
+                        <td>@(c.ReportedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "never")</td>
+                        <td class="num">@c.ValuesPerSec?.ToString("N0")</td>
+                        <td class="num">@c.BufferRows?.ToString("N0")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <AuthorizeView Roles="@Roles.Engineer">
+        @if (o.Sources == 0 || o.Tags == 0)
+        {
+            <div class="panel">
+                <h2>Getting started</h2>
+                <ol class="steps">
+                    <li class="@(o.Collectors > 0 ? "done" : "")"><a href="collectors">Add a collector</a> for each SCADA or OPC UA server.</li>
+                    <li class="@(o.Sources > 0 ? "done" : "")"><a href="sources">Add a data source</a>: the OPC UA server's endpoint and security.</li>
+                    <li><a href="signal-types">Check the deadband defaults</a> for each signal type.</li>
+                    <li class="@(o.Tags > 0 ? "done" : "")"><a href="tags">Add tags</a> one by one, or import a CSV file.</li>
+                    <AuthorizeView Roles="@Roles.Administrator" Context="admin"><li><a href="users">Add users</a> and give them roles.</li></AuthorizeView>
+                </ol>
+            </div>
+        }
+    </AuthorizeView>
+
+    <h2>System</h2>
+    <dl class="facts">
+        <dt>Ostrich server</dt><dd>@ServerPaths.Version</dd>
+        <dt>PostgreSQL</dt><dd>@o.PostgresVersion</dd>
+        <dt>TimescaleDB</dt><dd>@(o.TimescaleVersion ?? "not installed")</dd>
+        <dt>Database size</dt><dd>@Bytes(o.DatabaseBytes)</dd>
+        <dt>Users</dt><dd>@o.Users</dd>
+    </dl>
+}
+else if (Error is null)
+{
+    <p class="muted">Loading…</p>
+}
+
+@code {
+    private Overview? o;
+    private List<Collector> collectors = [];
+    private bool overLimit => o is { LicenceLimit: { } l } && o.EnabledTags > l;
+
+    protected override async Task LoadAsync()
+    {
+        try
+        {
+            o = await Config.GetOverviewAsync();
+            collectors = await Config.GetCollectorsAsync();
+        }
+        catch (Exception ex) { Error = "Cannot read the database: " + DbErrors.Describe(ex); }
+    }
+
+    public static string Bytes(long b) => b switch
+    {
+        >= 1L << 40 => $"{b / (double)(1L << 40):0.0} TB",
+        >= 1L << 30 => $"{b / (double)(1L << 30):0.0} GB",
+        >= 1L << 20 => $"{b / (double)(1L << 20):0.0} MB",
+        >= 1L << 10 => $"{b / 1024.0:0} kB",
+        _ => $"{b} B",
+    };
+}

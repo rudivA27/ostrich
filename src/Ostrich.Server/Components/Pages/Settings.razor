@@ -1,0 +1,67 @@
+@page "/settings"
+@attribute [Authorize(Roles = Roles.Administrator)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+@using System.Text.Json
+
+<PageTitle>Site settings · Ostrich</PageTitle>
+<h1>Site settings</h1>
+<p class="muted">Settings for this Ostrich instance. Every site has its own.</p>
+<StatusBar Error="@Error" Message="@Message" />
+
+<EditForm Model="this" OnSubmit="Save" FormName="settings">
+    <div class="form-grid narrow">
+        <label>Site name <input @bind="siteName" /></label>
+        <label>Time zone (for reports)
+            <input @bind="timeZone" list="tz" />
+            <datalist id="tz">@foreach (var z in TimeZones) { <option value="@z" /> }</datalist>
+        </label>
+        <label>Production day starts at (local time) <input type="time" @bind="dayStart" /></label>
+        <label>Licence tier
+            <select @bind="tier">
+                @foreach (var t in Licence.Tiers) { <option value="@t">@t@(Licence.TagLimit(t) is { } l ? $" ({l:N0} tags)" : " (no limit)")</option> }
+            </select>
+        </label>
+    </div>
+    <div class="form-actions left"><button type="submit" class="primary" disabled="@Busy">Save settings</button></div>
+</EditForm>
+
+<h2>Storage</h2>
+<dl class="facts">
+    @foreach (var s in settings.Where(s => s.Key.StartsWith("storage.")))
+    {
+        <dt>@s.Description</dt><dd>@Text(s.Value)</dd>
+    }
+</dl>
+<p class="muted">Raw values are kept forever and compressed losslessly. These are fixed by design.</p>
+
+@code {
+    private List<Setting> settings = [];
+    private string siteName = "", timeZone = "UTC", tier = "Unlimited";
+    private TimeOnly dayStart = new(6, 0);
+    private static readonly string[] TimeZones = TimeZoneInfo.GetSystemTimeZones()
+        .Select(z => TimeZoneInfo.TryConvertWindowsIdToIanaId(z.Id, out var iana) ? iana : z.Id).Distinct().Order().ToArray();
+
+    protected override async Task LoadAsync()
+    {
+        settings = await Config.GetSettingsAsync();
+        string? Get(string k) => settings.FirstOrDefault(s => s.Key == k) is { } s ? Text(s.Value) : null;
+        siteName = Get("site.name") ?? "";
+        timeZone = Get("site.time_zone") ?? "UTC";
+        tier = Get("licence.tier") ?? "Unlimited";
+        dayStart = TimeOnly.TryParse(Get("site.production_day_start"), out var t) ? t : new TimeOnly(6, 0);
+    }
+
+    private static string Text(string json) =>
+        JsonSerializer.Deserialize<JsonElement>(json) is { ValueKind: JsonValueKind.String } e ? e.GetString()! : json;
+
+    private Task Save() => RunAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(siteName)) throw new ValidationException("Enter a site name.");
+        if (!TimeZoneInfo.TryFindSystemTimeZoneById(timeZone, out _)) throw new ValidationException($"Unknown time zone '{timeZone}'. Use an IANA name such as Africa/Johannesburg.");
+        await Config.SaveSettingAsync(Actor, "site.name", JsonSerializer.Serialize(siteName.Trim()));
+        await Config.SaveSettingAsync(Actor, "site.time_zone", JsonSerializer.Serialize(timeZone));
+        await Config.SaveSettingAsync(Actor, "site.production_day_start", JsonSerializer.Serialize(dayStart.ToString("HH:mm")));
+        await Config.SaveSettingAsync(Actor, "licence.tier", JsonSerializer.Serialize(tier));
+    }, "Settings saved.");
+}

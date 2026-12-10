@@ -45,6 +45,39 @@ public static class DatabaseMigrator
             .ToList();
     }
 
+    /// <summary>
+    /// Creates or updates the login role that the Ostrich server connects as. It is a
+    /// member of ostrich_service, which carries the administrator rights the server
+    /// needs to act on behalf of signed-in users.
+    /// </summary>
+    public static void EnsureServiceLogin(string connectionString, string login, string password)
+    {
+        using var conn = new NpgsqlConnection(connectionString);
+        conn.Open();
+        var ident = new NpgsqlCommand("SELECT quote_ident(@l), quote_literal(@p), current_database()", conn);
+        ident.Parameters.AddWithValue("l", login);
+        ident.Parameters.AddWithValue("p", password);
+        string role, literal, database;
+        using (var r = ident.ExecuteReader())
+        {
+            r.Read();
+            (role, literal, database) = (r.GetString(0), r.GetString(1), r.GetString(2));
+        }
+        var exists = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = @l)", conn);
+        exists.Parameters.AddWithValue("l", login);
+        var verb = (bool)exists.ExecuteScalar()! ? "ALTER" : "CREATE";
+        foreach (var sql in new[]
+        {
+            $"{verb} ROLE {role} LOGIN PASSWORD {literal}",
+            $"GRANT ostrich_service TO {role}",
+            $"GRANT CONNECT ON DATABASE \"{database.Replace("\"", "\"\"")}\" TO {role}",
+        })
+        {
+            using var cmd = new NpgsqlCommand(sql, conn);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // The journal lives in the ostrich schema, which must exist before DbUp reads it.
     private static void EnsureJournalSchema(string connectionString)
     {

@@ -1,0 +1,43 @@
+@page "/audit"
+@attribute [Authorize(Roles = Roles.Administrator)]
+@inherits OstrichPage
+@inject ConfigRepository Config
+
+<PageTitle>Audit log · Ostrich</PageTitle>
+<h1>Audit log</h1>
+<p class="muted">Every configuration change, who made it and when. Newest first, latest 500.</p>
+<StatusBar Error="@Error" />
+<div class="filters">
+    <select value="@entity" @onchange="async e => { entity = e.Value?.ToString(); await LoadAsync(); }">
+        <option value="">Everything</option>
+        <option value="tag">Tags</option>
+        <option value="source">Data sources</option>
+        <option value="collector">Collectors</option>
+        <option value="signal_type">Signal types</option>
+        <option value="instance_setting">Site settings</option>
+        <option value="app_user">Users</option>
+    </select>
+    <input type="search" placeholder="User or item" value="@search" @onchange="async e => { search = e.Value?.ToString(); await LoadAsync(); }" />
+</div>
+<table class="grid">
+    <thead><tr><th>When</th><th>Who</th><th>What</th><th>Item</th><th>Change</th></tr></thead>
+    <tbody>
+        @foreach (var a in items)
+        {
+            <tr>
+                <td class="nowrap">@a.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
+                <td>@a.Actor</td>
+                <td>@(a.Action switch { "INSERT" => "Added", "UPDATE" => "Changed", "DELETE" => "Deleted", _ => a.Action }) @a.Entity.Replace('_', ' ')</td>
+                <td>@a.EntityKey</td>
+                <td class="diff">@foreach (var d in AuditDiff.Changes(a.OldValue, a.NewValue)) { <div><span class="k">@d.Key</span> @d.Change</div> }</td>
+            </tr>
+        }
+        @if (items.Count == 0) { <tr><td colspan="5" class="empty">No changes recorded.</td></tr> }
+    </tbody>
+</table>
+
+@code {
+    private List<AuditEntry> items = [];
+    private string? entity, search;
+    protected override async Task LoadAsync() => items = await Config.GetAuditAsync(entity, search);
+}
