@@ -135,6 +135,11 @@ Section "Ostrich Collector (on SCADA / OPC UA servers)" SecCollector
   ${If} $ServerUrl != ""
     WriteRegStr HKLM "Software\Ostrich" "ServerUrl" "$ServerUrl"
   ${EndIf}
+  ; Diagnostics: status (buffer, last upload, errors) and a step-by-step connection test.
+  CreateDirectory "$SMPROGRAMS\Ostrich"
+  CreateShortCut "$SMPROGRAMS\Ostrich\Ostrich Collector status.lnk" "$INSTDIR\collector\Ostrich.Collector.exe" "status --watch" "$INSTDIR\collector\Ostrich.Collector.exe"
+  CreateShortCut "$SMPROGRAMS\Ostrich\Ostrich Collector connection test.lnk" "$SYSDIR\cmd.exe" '/k ""$INSTDIR\collector\Ostrich.Collector.exe" test"' "$INSTDIR\collector\Ostrich.Collector.exe"
+  CreateShortCut "$SMPROGRAMS\Ostrich\Ostrich logs.lnk" "$COMMONPROGRAMDATA\Ostrich\logs"
 SectionEnd
 
 Section /o "OPC UA test server (simulated plant, for trials only)" SecSim

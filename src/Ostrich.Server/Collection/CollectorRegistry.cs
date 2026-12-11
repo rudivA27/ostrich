@@ -168,7 +168,11 @@ public sealed class CollectorRegistry(Db db, ILogger<CollectorRegistry> logger)
 
     public async Task SaveStatusAsync(int collectorId, CollectorStatusReport r)
     {
-        var details = JsonSerializer.Serialize(new { r.Version, r.Host, r.ConfigRevision, r.StoredPerSec, r.Sources }, CollectorApi.Json);
+        var details = JsonSerializer.Serialize(new
+        {
+            r.Version, r.Host, r.ConfigRevision, r.StoredPerSec, r.Sources,
+            r.BufferFiles, r.BufferOldest, r.LastUpload, r.LastErrorAt, r.UploadFailures, r.DroppedValues, r.StartedAt,
+        }, CollectorApi.Json);
         await using var c = await db.OpenAsync();
         await c.ExecuteAsync(@"
             INSERT INTO ostrich.collector_status (collector_id, reported_at, state, values_per_sec, buffer_rows, buffer_bytes,
