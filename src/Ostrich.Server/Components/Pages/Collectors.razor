@@ -39,8 +39,13 @@
                 <td><CollectorState Collector="c" />@if (c.LastError is not null && c.Approval == "approved") {<div class="sub err">@c.LastError</div>}</td>
                 <td class="num">@c.ValuesPerSec?.ToString("N1")</td>
                 <td class="num">@(c.ReportedAt is null ? "" : c.Details.StoredPerSec.ToString("N1"))</td>
-                <td class="num">@(c.BufferRows is > 0 ? $"{c.BufferRows:N0} ({Bytes(c.BufferBytes)})" : c.BufferRows is null ? "" : "0")</td>
-                <td>@(c.ReportedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "never")</td>
+                <td class="num">@(c.BufferRows is > 0 ? $"{c.BufferRows:N0} ({Bytes(c.BufferBytes)})" : c.BufferRows is null ? "" : "0")
+                    @if (c.Details.BufferOldest is { } oldest) {<div class="sub" title="When the oldest buffered value was written">oldest @Ago(oldest)</div>}
+                    @if (c.Details.DroppedValues > 0) {<div class="sub err">@c.Details.DroppedValues.ToString("N0") dropped (buffer full)</div>}</td>
+                <td>@(c.ReportedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "never")
+                    @if (c.ReportedAt is { } rep && DateTime.UtcNow - rep.ToUniversalTime() > TimeSpan.FromMinutes(2)) {<div class="sub err">silent for @Span(DateTime.UtcNow - rep.ToUniversalTime()): run "Ostrich.Collector.exe test" on @(c.Host ?? "the collector")</div>}
+                    else if (c.Details.LastUpload is { } up) {<div class="sub" title="Last successful upload of values">upload @Ago(up)</div>}
+                    @if (c.Details.UploadFailures > 0) {<div class="sub err">@c.Details.UploadFailures failed uploads in a row</div>}</td>
                 <td>@(c.Details.Version ?? c.Version)</td>
                 <td class="actions">
                     <button class="link" @onclick="() => Edit(c)">Edit</button>
@@ -108,6 +113,14 @@
     }
 
     public void Dispose() => timer?.Dispose();
+
+    private static string Ago(DateTimeOffset t) => $"{Span(DateTimeOffset.UtcNow - t)} ago";
+
+    private static string Span(TimeSpan d) =>
+        d.TotalSeconds < 90 ? $"{Math.Max(0, d.TotalSeconds):N0} s"
+        : d.TotalMinutes < 90 ? $"{d.TotalMinutes:N0} min"
+        : d.TotalHours < 48 ? $"{d.TotalHours:N1} h"
+        : $"{d.TotalDays:N1} days";
 
     private static string Bytes(long? b) => b switch
     {

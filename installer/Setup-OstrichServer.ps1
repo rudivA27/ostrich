@@ -9,7 +9,8 @@
   3. Creates or upgrades the 'ostrich' database, and the 'ostrich_app' login the server uses.
   4. Prepares PostgreSQL for backups (replication login, WAL archiving, WAL summaries).
   5. Writes %ProgramData%\Ostrich\server.json and installs the "Ostrich Server" and "Ostrich Backup" Windows services.
-  5. Opens the web port in Windows Firewall and waits for the server to answer.
+  6. Opens the web port in Windows Firewall and waits for the server to answer.
+  7. With -SqlClients, allows personal SQL logins from those addresses (Set-OstrichSqlAccess.ps1).
 
   The PostgreSQL superuser password comes from the OSTRICH_PG_PASSWORD environment variable.
   A log is written to %ProgramData%\Ostrich\logs.
@@ -22,7 +23,8 @@ param(
   [string] $PgRoot = "$env:ProgramFiles\PostgreSQL\17",
   [string] $PostgresInstaller,          # URL or local path of the EDB PostgreSQL 17 Windows x64 installer
   [string] $Database = 'ostrich',
-  [string] $AppLogin = 'ostrich_app'
+  [string] $AppLogin = 'ostrich_app',
+  [string] $SqlClients                  # remote SQL clients (Set-OstrichSqlAccess.ps1); not given = leave as is
 )
 
 $ErrorActionPreference = 'Stop'
@@ -259,6 +261,11 @@ try {
   New-NetFirewallRule -DisplayName "$rule, Public network, local subnet" -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $WebPort `
     -Action Allow -Profile Public -RemoteAddress LocalSubnet | Out-Null
   Get-NetConnectionProfile | ForEach-Object { Write-Host "Network '$($_.Name)' ($($_.InterfaceAlias)) is $($_.NetworkCategory)" }
+
+  # 5b. Remote SQL clients (Ignition, Power BI, Python on other PCs) ---------------
+  if ($PSBoundParameters.ContainsKey('SqlClients')) {
+    & (Join-Path $PSScriptRoot 'Set-OstrichSqlAccess.ps1') -Clients $SqlClients -PgPort $PgPort -PgRoot $PgRoot -Database $Database
+  }
 
   $ok = $false
   for ($i = 0; $i -lt 60 -and -not $ok; $i++) {

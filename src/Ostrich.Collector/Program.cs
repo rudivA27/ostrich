@@ -4,6 +4,17 @@
 using Ostrich.Collector;
 using Ostrich.Collector.OpcUa;
 
+// Diagnostics from a command prompt: Ostrich.Collector.exe status | test | help
+if (Cli.IsCommand(args))
+{
+    var cliConfig = new ConfigurationBuilder()
+        .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: true)
+        .AddJsonFile(Path.Combine(CollectorOptions.DefaultDataDirectory, "collector.json"), optional: true)
+        .AddEnvironmentVariables("OSTRICH_")
+        .Build();
+    return await Cli.RunAsync(args, cliConfig.GetSection("Collector").Get<CollectorOptions>() ?? new CollectorOptions(), Console.Out);
+}
+
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = "Ostrich Collector");
 builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(60));
@@ -14,6 +25,8 @@ builder.Configuration.AddEnvironmentVariables("OSTRICH_");
 var options = builder.Configuration.GetSection("Collector").Get<CollectorOptions>() ?? new CollectorOptions();
 Directory.CreateDirectory(options.CollectorDirectory);
 
+// Daily log files next to the setup logs; the Event Log gets warnings and errors only.
+builder.Logging.AddProvider(new FileLoggerProvider(Cli.LogDirectory(options), "collector"));
 if (OperatingSystem.IsWindows())
 {
     builder.Logging.AddEventLog(new Microsoft.Extensions.Logging.EventLog.EventLogSettings { SourceName = "Ostrich Collector" });
@@ -41,6 +54,7 @@ builder.Services.AddHostedService<CommandService>();
 var host = builder.Build();
 host.Services.GetRequiredService<ILogger<Program>>().LogInformation(
     "Ostrich Collector {Version} '{Name}' starting; server {Server}; data {Dir}", CollectorInfo.Version, options.Name, options.ServerUrl, options.CollectorDirectory);
-host.Run();
+await host.RunAsync();
+return 0;
 
 public partial class Program;

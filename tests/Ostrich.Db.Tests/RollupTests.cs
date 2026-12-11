@@ -177,11 +177,16 @@ public class RollupTests(DbFixture fixture) : IClassFixture<DbFixture>
             "INSERT INTO ostrich.app_user (username, password_hash, roles) VALUES (@name, 'x', '{Analyst}') RETURNING user_id", new { name });
         var login = await c.ExecuteScalarAsync<string>("SELECT ostrich.set_sql_password(@id, 'a-long-password')", new { id });
         Assert.Equal(name, login);
+        // Personal logins join ostrich_sql_login, the only group pg_hba.conf lets in from other PCs.
+        Assert.True(await c.ExecuteScalarAsync<bool>("SELECT pg_has_role(@login, 'ostrich_sql_login', 'MEMBER')", new { login }));
+        Assert.False(await c.ExecuteScalarAsync<bool>(
+            "SELECT bool_or(pg_has_role(r.oid, 'ostrich_sql_login', 'MEMBER')) FROM pg_roles r WHERE r.rolname IN ('ostrich_service', 'ostrich_admin')"));
         var cs = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Username = login, Password = "a-long-password", Pooling = false };
         await using (var analyst = new NpgsqlConnection(cs.ConnectionString))
         {
             await analyst.OpenAsync();
             Assert.Equal(0, await analyst.ExecuteScalarAsync<long>("SELECT count(*) FROM v_report_1d WHERE false"));
+            Assert.Equal(0, await analyst.ExecuteScalarAsync<long>("SELECT count(*) FROM v_trend WHERE tag = 'none' AND t_stamp > now()"));
             await Assert.ThrowsAsync<PostgresException>(() => analyst.ExecuteAsync("INSERT INTO ostrich.tag_alias VALUES ('x', 1)"));
             await Assert.ThrowsAsync<PostgresException>(() => analyst.ExecuteAsync("SELECT * FROM ostrich.app_user"));
         }

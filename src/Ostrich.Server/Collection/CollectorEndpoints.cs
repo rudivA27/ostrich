@@ -8,6 +8,7 @@ namespace Ostrich.Server.Collection;
 public static class CollectorEndpoints
 {
     private const string CollectorIdItem = "ostrich.collectorId";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> RefusedLog = new();
 
     public static void MapCollectorApi(this WebApplication app)
     {
@@ -19,7 +20,17 @@ public static class CollectorEndpoints
             {
                 return Results.Json(await registry.EnrolAsync(req, ctx.Connection.RemoteIpAddress?.ToString()), CollectorApi.Json);
             }
-            catch (EnrolConflictException ex) { return Results.Text(ex.Message, statusCode: 409); }
+            catch (EnrolConflictException ex)
+            {
+                var k = $"enrol:{req.Name}:{ctx.Connection.RemoteIpAddress}";
+                if (RefusedLog.TryGetValue(k, out var logged) is false || DateTime.UtcNow - logged > TimeSpan.FromMinutes(10))
+                {
+                    RefusedLog[k] = DateTime.UtcNow;
+                    ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Ostrich.Server.Collection.CollectorApi")
+                        .LogWarning("Collector {Name} at {Address} tried to enrol again: {Message}", req.Name, ctx.Connection.RemoteIpAddress, ex.Message);
+                }
+                return Results.Text(ex.Message, statusCode: 409);
+            }
             catch (ValidationException ex) { return Results.Text(ex.Message, statusCode: 400); }
         });
 
@@ -34,6 +45,13 @@ public static class CollectorEndpoints
             switch (result)
             {
                 case CollectorRegistry.AuthResult.Unknown:
+                    var from = http.Connection.RemoteIpAddress?.ToString() ?? "?";
+                    if (RefusedLog.TryGetValue(from, out var logged) is false || DateTime.UtcNow - logged > TimeSpan.FromMinutes(10))
+                    {
+                        RefusedLog[from] = DateTime.UtcNow;
+                        http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Ostrich.Server.Collection.CollectorApi")
+                            .LogWarning("Refused a collector at {Address}: unknown key for collector id {Id}. It will enrol again and needs approval on the Collectors page.", from, id);
+                    }
                     return Results.Text("Unknown collector key: enrol again.", statusCode: 401);
                 case CollectorRegistry.AuthResult.NotApproved:
                     return Results.Text(state == "rejected"

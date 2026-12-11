@@ -30,6 +30,7 @@
         <dl class="facts">
             <dt>Server</dt><dd class="mono">@sql.Host, port @sql.Port</dd>
             <dt>Database</dt><dd class="mono">@sql.Database</dd>
+            <dt>Other PCs</dt><dd>@if (string.IsNullOrEmpty(sql.RemoteClients)) { <span>only this server (an administrator allows other PCs with the installer's SQL clients setting)</span> } else { <span class="mono">@sql.RemoteClients</span> }</dd>
             <dt>Login</dt><dd class="mono">@(sql.Login ?? "not created yet") @if (sql.Login is not null && !sql.CanLogin) { <span class="pill warn">turned off</span> }</dd>
         </dl>
         @if (sql.Login is not null && sql.CanLogin)

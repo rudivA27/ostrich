@@ -72,6 +72,25 @@ public sealed class CollectorStatusReport
     public long BufferCapacityBytes { get; set; }
     public string? LastError { get; set; }
     public List<SourceStatus> Sources { get; set; } = [];
+    // Diagnostics (0.3.1). Older collectors leave them empty.
+    /// <summary>Number of segment files in the store-and-forward buffer.</summary>
+    public int BufferFiles { get; set; }
+    /// <summary>When the oldest batch still in the buffer was written.</summary>
+    public DateTimeOffset? BufferOldest { get; set; }
+    /// <summary>Last successful upload of values to the server.</summary>
+    public DateTimeOffset? LastUpload { get; set; }
+    /// <summary>Last time the server answered the collector (any call).</summary>
+    public DateTimeOffset? LastServerContact { get; set; }
+    /// <summary>When <see cref="LastError"/> first appeared.</summary>
+    public DateTimeOffset? LastErrorAt { get; set; }
+    /// <summary>Upload attempts that failed in a row.</summary>
+    public int UploadFailures { get; set; }
+    /// <summary>Values dropped because the buffer or disk was full, since the service started.</summary>
+    public long DroppedValues { get; set; }
+    public long UploadedValues { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
+    public string? ServerUrl { get; set; }
+    public int? CollectorId { get; set; }
 }
 
 public sealed class SourceStatus

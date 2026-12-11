@@ -39,6 +39,14 @@ public sealed class CollectorDetails
     public long ConfigRevision { get; set; }
     public double StoredPerSec { get; set; }
     public List<SourceStatus> Sources { get; set; } = [];
+    // Diagnostics, from 0.3.1 collectors.
+    public int BufferFiles { get; set; }
+    public DateTimeOffset? BufferOldest { get; set; }
+    public DateTimeOffset? LastUpload { get; set; }
+    public DateTimeOffset? LastErrorAt { get; set; }
+    public int UploadFailures { get; set; }
+    public long DroppedValues { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
 }
 
 public sealed class Source

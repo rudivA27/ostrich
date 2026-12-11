@@ -13,6 +13,7 @@ public sealed class Uploader(ValuePipeline pipeline, DiskBuffer buffer, ServerCl
 {
     private DateTimeOffset _retryAt = DateTimeOffset.MinValue;
     private int _failures;
+    private bool _draining;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -103,7 +104,9 @@ public sealed class Uploader(ValuePipeline pipeline, DiskBuffer buffer, ServerCl
                 await server.SendValuesAsync(seg.Value.Data, cts.Token);
                 buffer.Remove(seg.Value.Seq);
                 state.RecordUpload(seg.Value.Rows);
-                if (_failures > 0) logger.LogInformation("Server reachable again; sending {Rows:N0} buffered values", buffer.Rows);
+                if (_failures > 0) logger.LogInformation("Server reachable again after {Failures} failed attempts; sending {Rows:N0} buffered values", _failures, buffer.Rows);
+                if (buffer.IsEmpty && _draining) logger.LogInformation("Disk buffer is empty: all buffered values have been sent");
+                _draining = !buffer.IsEmpty;
                 _failures = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
@@ -119,8 +122,12 @@ public sealed class Uploader(ValuePipeline pipeline, DiskBuffer buffer, ServerCl
         _failures++;
         var delay = TimeSpan.FromSeconds(Math.Min(10, Math.Pow(2, Math.Min(_failures, 4))));
         _retryAt = DateTimeOffset.UtcNow + delay;
-        state.UploadError = ex.Message;
-        if (_failures == 1 || _failures % 20 == 0)
-            logger.LogWarning("Cannot upload values ({Error}); buffering on disk, retry in {Delay}s", ex.Message, delay.TotalSeconds);
+        var problem = ConnectionProblem.Explain(ex, server.BaseAddress);
+        state.RecordUploadFailure(problem);
+        // A refusal (401/403/409) is still an answer from the server.
+        if (ex is CollectorNotApprovedException) state.RecordServerContact();
+        if (_failures == 1 || _failures % 60 == 0)
+            logger.LogWarning("Cannot upload values to {Server} ({Error}); buffering on disk ({Rows:N0} values waiting), retry in {Delay}s",
+                server.BaseAddress, problem, buffer.Rows, delay.TotalSeconds);
     }
 }

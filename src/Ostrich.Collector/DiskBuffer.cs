@@ -14,7 +14,7 @@ public sealed class DiskBuffer
     private readonly CollectorOptions _options;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
-    private readonly SortedDictionary<long, (string Path, long Bytes, int Rows)> _segments = new();
+    private readonly SortedDictionary<long, (string Path, long Bytes, int Rows, DateTimeOffset Written)> _segments = new();
     private long _nextSeq;
     private long _bytes;
     private long _rows;
@@ -41,7 +41,7 @@ public sealed class DiskBuffer
                 File.Move(file, file + ".bad", overwrite: true);
                 continue;
             }
-            _segments[seq] = (file, len, rows);
+            _segments[seq] = (file, len, rows, new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero));
             _bytes += len;
             _rows += rows;
             _nextSeq = Math.Max(_nextSeq, seq + 1);
@@ -55,6 +55,8 @@ public sealed class DiskBuffer
     public int Segments { get { lock (_lock) return _segments.Count; } }
     public long CapacityBytes => _options.BufferMaxBytes;
     public bool IsEmpty { get { lock (_lock) return _segments.Count == 0; } }
+    /// <summary>When the oldest batch still waiting was written, or null when the buffer is empty.</summary>
+    public DateTimeOffset? Oldest { get { lock (_lock) return _segments.Count == 0 ? null : _segments.First().Value.Written; } }
     public string? LastError { get; private set; }
 
     /// <summary>Writes a batch to disk. Returns false (and drops it) when the buffer or the disk is full.</summary>
@@ -91,7 +93,7 @@ public sealed class DiskBuffer
         File.Move(tmp, path);
         lock (_lock)
         {
-            _segments[seq] = (path, encodedBatch.Length, rows);
+            _segments[seq] = (path, encodedBatch.Length, rows, DateTimeOffset.UtcNow);
             _bytes += encodedBatch.Length;
             _rows += rows;
         }
@@ -102,7 +104,7 @@ public sealed class DiskBuffer
     /// <summary>The oldest segment, or null when empty.</summary>
     public (long Seq, byte[] Data, int Rows)? PeekOldest()
     {
-        KeyValuePair<long, (string Path, long Bytes, int Rows)> first;
+        KeyValuePair<long, (string Path, long Bytes, int Rows, DateTimeOffset Written)> first;
         lock (_lock)
         {
             if (_segments.Count == 0) return null;
@@ -123,7 +125,7 @@ public sealed class DiskBuffer
 
     public void Remove(long seq, bool deleteFile = true)
     {
-        (string Path, long Bytes, int Rows) seg;
+        (string Path, long Bytes, int Rows, DateTimeOffset Written) seg;
         lock (_lock)
         {
             if (!_segments.Remove(seq, out seg)) return;

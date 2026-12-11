@@ -44,7 +44,10 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Get-ChildItem OstrichSetup-*.exe).FullName
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/S', '/SIMULATOR', "/PGPASSWORD=$env:PGPASSWORD", "/PGROOT=$env:PGROOT"
+          # Remote SQL clients: allow this runner's own LAN address, tested in "Remote SQL login" below.
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+          "RUNNER_IP=$ip" | Out-File -Append $env:GITHUB_ENV
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/S', '/SIMULATOR', "/PGPASSWORD=$env:PGPASSWORD", "/PGROOT=$env:PGROOT", "/SQLCLIENTS=`"$ip/32`""
           Get-ChildItem "$env:ProgramData\Ostrich\logs" | ForEach-Object { Write-Host "==== $($_.Name)"; Get-Content $_.FullName }
           if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
       - name: Check services and web interface
@@ -96,6 +99,32 @@ jobs:
           }
           Sql "SELECT t.name, count(*), max(v.ts) FROM ostrich.tag_value v JOIN ostrich.tag t USING (tag_id) GROUP BY 1"
           Stop-Process $sim -ErrorAction SilentlyContinue
+      - name: Remote SQL login (Ignition, Power BI)
+        shell: pwsh
+        run: |
+          $psql = Join-Path $env:PGROOT 'bin\psql.exe'
+          function Sql([string] $q) { & $psql -h localhost -U postgres -d ostrich -X -q -t -A -v ON_ERROR_STOP=1 -c $q }
+          $hba = Join-Path (Sql 'SHOW data_directory') 'pg_hba.conf'
+          Get-Content $hba | Select-Object -Last 5
+          Sql "SELECT value FROM ostrich.instance_setting WHERE key = 'sql.remote_clients'"
+          if (-not (Get-NetFirewallRule -DisplayName 'Ostrich SQL (TCP 5432)' -ErrorAction SilentlyContinue)) { throw 'No firewall rule for SQL clients' }
+          if ((Sql "SELECT count(*) FROM pg_hba_file_rules WHERE '+ostrich_sql_login' = ANY (user_name) AND address = '$env:RUNNER_IP'") -ne '1') { throw 'pg_hba.conf entry missing' }
+          $id = Sql "INSERT INTO ostrich.app_user (username, password_hash, roles) VALUES ('ignition', 'x', '{Analyst}') RETURNING user_id"
+          Sql "SELECT ostrich.set_sql_password($id, 'ignition-test-pw')"
+          $env:PGPASSWORD_SAVE = $env:PGPASSWORD
+          $env:PGPASSWORD = 'ignition-test-pw'
+          $n = & $psql -h $env:RUNNER_IP -U ignition -d ostrich -X -t -A -c "SELECT count(*) FROM ostrich.interpolated(ARRAY['L1.Flow'], now() - interval '4 hours', now(), interval '10 seconds')"
+          if ($LASTEXITCODE -ne 0 -or $n -ne '1441') { throw "Remote SQL login failed ($n)" }
+          & $psql -h $env:RUNNER_IP -U ignition -d ostrich -X -t -A -c "SELECT count(*) FROM v_trend WHERE tag = 'L1.Flow' AND t_stamp > now() - interval '1 hour'"
+          $env:PGPASSWORD = $env:PGPASSWORD_SAVE
+          & $psql -h $env:RUNNER_IP -U postgres -d ostrich -X -t -A -c 'SELECT 1' 2>&1 | Write-Host
+          Write-Host "postgres over the network exit code: $LASTEXITCODE (info only: depends on the runner's own pg_hba.conf)"
+          # Turning it off removes the block and the firewall rule.
+          $env:OSTRICH_PG_PASSWORD = $env:PGPASSWORD
+          & "$env:ProgramFiles\Ostrich\setup\Set-OstrichSqlAccess.ps1" -Clients none -PgRoot $env:PGROOT
+          if (Get-NetFirewallRule -DisplayName 'Ostrich SQL (TCP 5432)' -ErrorAction SilentlyContinue) { throw 'Firewall rule still there' }
+          if (Select-String -Path $hba -Pattern 'Ostrich remote SQL clients' -Quiet) { throw 'pg_hba.conf block still there' }
+          if ((Sql "SELECT value #>> '{}' FROM ostrich.instance_setting WHERE key = 'sql.remote_clients'") -ne '') { throw 'Setting not cleared' }
       - name: Rollups, reports and backups
         shell: pwsh
         run: |
