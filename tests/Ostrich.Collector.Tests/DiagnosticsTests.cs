@@ -159,6 +159,44 @@ public sealed class DiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public void Server_addresses_are_tried_IPv4_first_and_link_local_last()
+    {
+        var order = ServerConnector.Order([IPAddress.Parse("fe80::1913:dc8b:9234:20d4"), IPAddress.Parse("2001:db8::5"), IPAddress.Parse("192.168.2.57")]);
+        Assert.Equal(["192.168.2.57", "2001:db8::5", "fe80::1913:dc8b:9234:20d4"], order.Select(a => a.ToString()));
+    }
+
+    [Fact]
+    public async Task Server_client_connects_by_name_when_only_IPv4_answers()
+    {
+        // Listen on IPv4 only; "localhost" also resolves to ::1.
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        var serve = Task.Run(async () =>
+        {
+            using var c = await l.AcceptTcpClientAsync();
+            var s = c.GetStream();
+            var buf = new byte[65536];
+            var req = "";
+            while (!req.Contains("\r\n\r\n")) req += System.Text.Encoding.ASCII.GetString(buf, 0, await s.ReadAsync(buf));
+            await s.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"u8.ToArray());
+            return req;
+        });
+        using var client = new ServerClient(Options($"http://localhost:{port}/")) { Key = new CollectorKey(1, "k", "x") };
+        await client.SendStatusAsync(new CollectorStatusReport(), CancellationToken.None);
+        Assert.StartsWith("POST /api/collector/status", await serve);
+        l.Stop();
+    }
+
+    [Fact]
+    public void Explains_a_failure_on_every_address()
+    {
+        var inner = new HttpRequestException("Cannot connect to srv:5080 on any of 192.168.2.57, fe80::1: x", new SocketException((int)SocketError.TimedOut));
+        var outer = new HttpRequestException("wrapped", inner);
+        Assert.StartsWith("Cannot connect to srv:5080 on any of", ConnectionProblem.Explain(outer, new Uri("http://srv:5080/")));
+    }
+
+    [Fact]
     public void File_logger_writes_daily_files()
     {
         var logs = Path.Combine(_dir, "logs");

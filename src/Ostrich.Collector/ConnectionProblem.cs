@@ -9,6 +9,9 @@ public static class ConnectionProblem
     public static string Explain(Exception ex, Uri server)
     {
         var target = $"{server.Host}:{server.Port}";
+        for (var e = ex; e is not null; e = e.InnerException)
+            if (e is HttpRequestException multi && multi.Message.StartsWith("Cannot connect to", StringComparison.Ordinal))
+                return multi.Message + ". A firewall may block the port, or the server is off.";
         var socket = Find<SocketException>(ex);
         if (socket is not null)
         {
