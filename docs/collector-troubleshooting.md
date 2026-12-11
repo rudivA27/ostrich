@@ -26,6 +26,7 @@ The service writes `%ProgramData%\Ostrich\collector\status.json` every 10 second
 |---|---|---|
 | Cannot resolve name | DNS | Use the server IP in `%ProgramData%\Ostrich\collector.json`, then restart the service |
 | TCP port: no answer | Firewall, wrong IP, server off | On the server: `ipconfig`, `Get-NetConnectionProfile`, `Get-NetFirewallRule -Group Ostrich`. On a *Public* network the web-port rule only allows the local subnet |
+| TCP port: no answer on an `fe80::` address only | Name resolves to IPv6 link-local first (seen 2026-12-11); before 0.3.2 the collector timed out there and never tried IPv4 | 0.3.2 tries every address, IPv4 first. On older versions add `192.168.x.y  servername` to the hosts file |
 | TCP port: connection refused | Ostrich Server service not running | `Get-Service OstrichServer, postgresql*` on the server |
 | `/health` 503 | Database down | Start `postgresql-x64-17` on the server |
 | Key unknown (401) | Collector deleted, key reset, or database restored | The collector enrols again by itself; approve it on the Collectors page |

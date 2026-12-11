@@ -27,7 +27,9 @@ public sealed class ServerClient : IDisposable
         var handler = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectTimeout = TimeSpan.FromSeconds(10),
+            // Try every address the server name resolves to, IPv4 first (see ServerConnector).
+            ConnectCallback = ServerConnector.ConnectAsync,
+            ConnectTimeout = TimeSpan.FromSeconds(30),
             AutomaticDecompression = DecompressionMethods.GZip,
         };
         var url = options.ServerUrl.EndsWith('/') ? options.ServerUrl : options.ServerUrl + "/";

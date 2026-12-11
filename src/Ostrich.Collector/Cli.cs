@@ -152,10 +152,10 @@ public static class Cli
         Ok($"Server address {url} (from {Path.Combine(options.DataDirectory, "collector.json")})");
 
         // 1. Name lookup
-        IPAddress[] addresses;
+        IReadOnlyList<IPAddress> addresses;
         try
         {
-            addresses = IPAddress.TryParse(url.Host, out var ip) ? [ip] : await Dns.GetHostAddressesAsync(url.Host);
+            addresses = await ServerConnector.ResolveAsync(url.Host, CancellationToken.None);
             Ok($"Name {url.Host} -> {string.Join(", ", addresses.Select(a => a.ToString()))}");
         }
         catch (Exception ex)
@@ -175,30 +175,47 @@ public static class Cli
         }
         catch (Exception ex) { Info($"Ping {addresses[0]}: {ex.Message}"); }
 
-        // 3. TCP port
-        var sw = Stopwatch.StartNew();
-        try
+        // 3. TCP port, on every address (the collector tries them in this order)
+        var open = 0;
+        var problems = new List<(IPAddress Address, string Text, SocketError? Code)>();
+        foreach (var address in addresses)
         {
-            using var tcp = new TcpClient(addresses[0].AddressFamily);
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await tcp.ConnectAsync(addresses[0], url.Port, cts.Token);
-            Ok($"TCP port {url.Port} on {addresses[0]} is open ({sw.ElapsedMilliseconds} ms)");
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using var tcp = new TcpClient(address.AddressFamily);
+                using var cts = new CancellationTokenSource(ServerConnector.PerAddressTimeout);
+                await tcp.ConnectAsync(address, url.Port, cts.Token);
+                Ok($"TCP port {url.Port} on {address} is open ({sw.ElapsedMilliseconds} ms)");
+                open++;
+            }
+            catch (Exception ex)
+            {
+                var code = (ex as SocketException)?.SocketErrorCode;
+                var text = code == SocketError.ConnectionRefused ? "connection refused" : $"no answer ({code?.ToString() ?? "timed out"})";
+                problems.Add((address, text, code));
+            }
         }
-        catch (Exception ex)
+        foreach (var p in problems)
         {
-            var code = (ex as SocketException)?.SocketErrorCode;
-            if (code == SocketError.ConnectionRefused)
-                Bad($"TCP port {url.Port} on {addresses[0]}: connection refused",
+            if (open > 0)
+                Info($"TCP port {url.Port} on {p.Address}: {p.Text}. Not a problem: the collector uses an address that works{(p.Address.IsIPv6LinkLocal ? " (this is an IPv6 link-local address)" : "")}.");
+            else if (p.Code == SocketError.ConnectionRefused)
+                Bad($"TCP port {url.Port} on {p.Address}: connection refused",
                     "The computer answers but nothing listens on that port. On the Ostrich server check that the 'Ostrich Server' service runs (services.msc) and the port in server.json.");
             else
-                Bad($"TCP port {url.Port} on {addresses[0]}: no answer ({code?.ToString() ?? ex.Message})",
+                Bad($"TCP port {url.Port} on {p.Address}: {p.Text}",
                     $"A firewall blocks the port or the address is wrong. On the Ostrich server check its IP address (ipconfig), its network category (Get-NetConnectionProfile) and the 'Ostrich Server (TCP {url.Port})' firewall rules.");
+        }
+        if (open == 0)
+        {
             o.WriteLine();
             Buffer(options, o);
             return 1;
         }
 
-        using var http = new HttpClient { BaseAddress = url, Timeout = TimeSpan.FromSeconds(15) };
+        using var http = new HttpClient(new SocketsHttpHandler { ConnectCallback = ServerConnector.ConnectAsync, ConnectTimeout = TimeSpan.FromSeconds(30) })
+            { BaseAddress = url, Timeout = TimeSpan.FromSeconds(30) };
 
         // 4. Health
         try
