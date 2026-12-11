@@ -46,6 +46,7 @@ public sealed class ConfigService(ServerClient server, KeyStore keys, CollectorO
                 }
 
                 var cfg = await server.GetConfigAsync(Current?.Revision ?? -1, stoppingToken);
+                state.RecordServerContact();
                 state.Approved = true;
                 state.ConfigError = null;
                 if (lastProblem is not null) logger.LogInformation("Connected to the Ostrich Server at {Url}", server.BaseAddress);
@@ -61,6 +62,7 @@ public sealed class ConfigService(ServerClient server, KeyStore keys, CollectorO
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (CollectorNotApprovedException ex)
             {
+                state.RecordServerContact();
                 state.Approved = false;
                 state.ConfigError = ex.Message;
                 if (ex.KeyInvalid)
@@ -73,13 +75,14 @@ public sealed class ConfigService(ServerClient server, KeyStore keys, CollectorO
             }
             catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
             {
+                state.RecordServerContact();
                 state.ConfigError = ex.Message;
                 delay = TimeSpan.FromSeconds(60);
                 Report(ref lastProblem, ex.Message);
             }
             catch (Exception ex)
             {
-                state.ConfigError = $"Cannot reach the Ostrich Server at {server.BaseAddress}: {ex.Message}";
+                state.ConfigError = $"Cannot reach the Ostrich Server at {server.BaseAddress}: {ConnectionProblem.Explain(ex, server.BaseAddress)}";
                 Report(ref lastProblem, state.ConfigError);
             }
             try { await Task.Delay(delay, stoppingToken); }
