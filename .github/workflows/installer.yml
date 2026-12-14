@@ -216,6 +216,7 @@ jobs:
           if (Get-Service OstrichBackup -ErrorAction SilentlyContinue) { throw 'Backup service still present after uninstall' }
           netsh advfirewall firewall show rule name="Ostrich Server (TCP 5080)" | Out-Null
           if ($LASTEXITCODE -eq 0) { throw 'Firewall rule still present after uninstall' }
+          exit 0  # netsh's "no rule found" exit code 1 is the expected result here
 
   release:
     name: Publish GitHub release
