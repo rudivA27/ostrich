@@ -26,6 +26,13 @@ Firewall: the installer opens the web port (5080) for Domain and Private network
 local subnet only on Public networks. Collectors on another subnet behind a Public network need the
 rule widened, or the server's network set to Private.
 
+Broken WMI: on some machines Windows' WMI/CIM providers fail with "Provider load failure" (seen on a
+Windows 10 1809 workstation, which is not a supported OS). From 0.3.3 setup does not depend on
+them: the OS name and memory come from the registry or .NET, the PostgreSQL service account from
+the registry, firewall rules fall back to `netsh` (rules made that way have no "Ostrich" group), and
+the network-category report is skipped. A setup that stopped part-way can simply be run again.
+To repair WMI itself: `winmgmt /verifyrepository`, then restart the computer.
+
 Logs: `%ProgramData%\Ostrich\logs`. Settings written by the installer (database connection, port):
 `%ProgramData%\Ostrich\server.json`, readable only by administrators and SYSTEM.
 
