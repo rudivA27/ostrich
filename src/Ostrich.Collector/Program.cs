@@ -26,10 +26,14 @@ var options = builder.Configuration.GetSection("Collector").Get<CollectorOptions
 Directory.CreateDirectory(options.CollectorDirectory);
 
 // Daily log files next to the setup logs; the Event Log gets warnings and errors only.
+// ClearProviders drops the stock Event Log provider AddWindowsService adds (source
+// "Ostrich.Collector"): a failed Event Log write there throws and stops the service.
+builder.Logging.ClearProviders();
+builder.Logging.AddConsole();
 builder.Logging.AddProvider(new FileLoggerProvider(Cli.LogDirectory(options), "collector"));
 if (OperatingSystem.IsWindows())
 {
-    builder.Logging.AddEventLog(new Microsoft.Extensions.Logging.EventLog.EventLogSettings { SourceName = "Ostrich Collector" });
+    builder.Logging.AddProvider(new SafeEventLogProvider("Ostrich Collector"));
 }
 
 builder.Services.AddSingleton(options);

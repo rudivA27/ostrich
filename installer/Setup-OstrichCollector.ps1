@@ -38,6 +38,11 @@ try {
   $config | ConvertTo-Json -Depth 5 | Set-Content -Path $configPath -Encoding UTF8
   Write-Host "Collector '$($config.Collector['Name'])' sends to $($config.Collector['ServerUrl'])"
 
+  # Register the Event Log source while elevated; the service itself may not be allowed to.
+  try {
+    if (-not [Diagnostics.EventLog]::SourceExists('Ostrich Collector')) { [Diagnostics.EventLog]::CreateEventSource('Ostrich Collector', 'Application') }
+  } catch { Write-Warning "Could not register the 'Ostrich Collector' Event Log source: $($_.Exception.Message)" }
+
   if (Get-Service $svcName -ErrorAction SilentlyContinue) {
     Stop-Service $svcName -Force -ErrorAction SilentlyContinue
     & sc.exe config $svcName binPath= "`"$exe`"" start= delayed-auto | Out-Null

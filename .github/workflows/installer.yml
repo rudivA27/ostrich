@@ -188,6 +188,25 @@ jobs:
           $p = Start-Process $setup -Wait -PassThru -ArgumentList '/S', "/PGPASSWORD=$env:PGPASSWORD", "/PGROOT=$env:PGROOT"
           if ($p.ExitCode -ne 0) { throw "Re-install exited with $($p.ExitCode)" }
           (Invoke-RestMethod http://localhost:5080/health).status
+      # Some machines have broken WMI/CIM providers ("Provider load failure", seen on Windows 10 1809).
+      # Setup must not depend on them: run it again with those cmdlets failing.
+      - name: Setup with broken WMI providers
+        shell: pwsh
+        run: |
+          @'
+          $ErrorActionPreference = 'Stop'
+          foreach ($c in 'Get-CimInstance', 'Get-NetConnectionProfile', 'Get-NetFirewallRule', 'New-NetFirewallRule', 'Remove-NetFirewallRule') {
+            Set-Item "function:global:$c" { throw 'Provider load failure' }
+          }
+          $env:OSTRICH_PG_PASSWORD = $env:PGPASSWORD
+          & "$env:ProgramFiles\Ostrich\setup\Setup-OstrichServer.ps1" -InstallDir "$env:ProgramFiles\Ostrich" -PgRoot $env:PGROOT
+          '@ | Set-Content broken-wmi.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File broken-wmi.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Setup with broken WMI exited with $LASTEXITCODE" }
+          Get-ChildItem "$env:ProgramData\Ostrich\logs\setup-server-*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content
+          netsh advfirewall firewall show rule name="Ostrich Server (TCP 5080)"
+          if ($LASTEXITCODE -ne 0) { throw 'netsh fallback did not add the firewall rule' }
+          (Invoke-RestMethod http://localhost:5080/health).status
       - name: Uninstall
         shell: pwsh
         run: |
@@ -195,6 +214,9 @@ jobs:
           Start-Sleep -Seconds 5
           if (Get-Service OstrichServer -ErrorAction SilentlyContinue) { throw 'Service still present after uninstall' }
           if (Get-Service OstrichBackup -ErrorAction SilentlyContinue) { throw 'Backup service still present after uninstall' }
+          netsh advfirewall firewall show rule name="Ostrich Server (TCP 5080)" | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw 'Firewall rule still present after uninstall' }
+          exit 0  # netsh's "no rule found" exit code 1 is the expected result here
 
   release:
     name: Publish GitHub release

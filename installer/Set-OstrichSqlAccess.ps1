@@ -108,10 +108,14 @@ try {
     throw "pg_hba.conf would not load: $(Invoke-Psql 'SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL')"
   }
   if ($needRestart) {
-    $svc = Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*pg_ctl*' -and $_.PathName -like "*$PgRoot*" } | Select-Object -First 1
-    if (-not $svc) { $svc = Get-CimInstance Win32_Service | Where-Object Name -like 'postgresql*' | Select-Object -First 1 }
-    Write-Host "Restarting $($svc.Name) so PostgreSQL listens on the network..."
-    Restart-Service $svc.Name -Force
+    # Find PostgreSQL's service from the registry (WMI can be broken: "Provider load failure").
+    $svcName = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
+      $img = $_.GetValue('ImagePath'); if ($img -like '*pg_ctl*' -and $img -like "*$PgRoot*") { $_.PSChildName }
+    } | Select-Object -First 1
+    if (-not $svcName) { $svcName = (Get-Service -ErrorAction SilentlyContinue | Where-Object Name -like 'postgresql*' | Select-Object -First 1).Name }
+    if (-not $svcName) { throw 'No PostgreSQL Windows service found to restart.' }
+    Write-Host "Restarting $svcName so PostgreSQL listens on the network..."
+    Restart-Service $svcName -Force
     foreach ($s in 'OstrichServer', 'OstrichBackup') {
       if (Get-Service $s -ErrorAction SilentlyContinue) { Start-Service $s -ErrorAction SilentlyContinue }
     }
@@ -121,11 +125,23 @@ try {
   }
 
   # Windows Firewall.
-  Get-NetFirewallRule -Group 'Ostrich' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Ostrich SQL*' | Remove-NetFirewallRule
-  if ($fwAddrs.Count -gt 0) {
-    New-NetFirewallRule -DisplayName "Ostrich SQL (TCP $PgPort)" -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $PgPort `
-      -Action Allow -Profile Any -RemoteAddress ($fwAddrs | Select-Object -Unique) `
-      -Description 'Personal read-only Ostrich SQL logins (Ignition, Power BI, Python). Set by Set-OstrichSqlAccess.ps1.' | Out-Null
+  # NetSecurity cmdlets first; netsh if their WMI provider fails ("Provider load failure").
+  $fwName = "Ostrich SQL (TCP $PgPort)"
+  $fwList = @($fwAddrs | Select-Object -Unique)
+  try {
+    Get-NetFirewallRule -Group 'Ostrich' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Ostrich SQL*' | Remove-NetFirewallRule -ErrorAction Stop
+    if ($fwList.Count -gt 0) {
+      New-NetFirewallRule -DisplayName $fwName -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $PgPort `
+        -Action Allow -Profile Any -RemoteAddress $fwList -ErrorAction Stop `
+        -Description 'Personal read-only Ostrich SQL logins (Ignition, Power BI, Python). Set by Set-OstrichSqlAccess.ps1.' | Out-Null
+    }
+  } catch {
+    Write-Warning "Windows Firewall cmdlets failed ($($_.Exception.Message)); using netsh."
+    & netsh.exe advfirewall firewall delete rule name="$fwName" | Out-Null
+    if ($fwList.Count -gt 0) {
+      & netsh.exe advfirewall firewall add rule name="$fwName" dir=in action=allow protocol=TCP localport=$PgPort profile=any remoteip=$(($fwList -join ',').ToLower()) | Out-Null
+      if ($LASTEXITCODE -ne 0) { Write-Warning "Could not add firewall rule '$fwName'. Allow TCP $PgPort from $canonical in Windows Defender Firewall." }
+    }
   }
 
   $json = ($canonical | ConvertTo-Json).Replace("'", "''")

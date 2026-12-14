@@ -42,10 +42,49 @@ try {
   if ([string]::IsNullOrEmpty($password)) { throw 'The PostgreSQL superuser password was not given (OSTRICH_PG_PASSWORD).' }
   $env:PGPASSWORD = $password
 
-  $os = Get-CimInstance Win32_OperatingSystem
-  Write-Host "OS: $($os.Caption) ($($os.Version)), $([Environment]::ProcessorCount) CPUs"
-  if ($os.Caption -notmatch 'Windows Server 2022|Windows Server 2025|Windows 11') {
+  # WMI/CIM providers are broken on some machines ("Provider load failure", seen on a Windows 10
+  # 1809 workstation). Nothing below needs WMI to succeed: every WMI call is best-effort, with a
+  # registry or .NET fallback, so setup never stops on a broken provider.
+  $osCaption = $null; $osVersion = [Environment]::OSVersion.Version.ToString()
+  try { $os = Get-CimInstance Win32_OperatingSystem; $osCaption = $os.Caption; $osVersion = $os.Version }
+  catch {
+    try { $osCaption = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').ProductName } catch { $osCaption = 'Windows (unknown edition)' }
+    # Windows 11 still reports "Windows 10" in ProductName; build 22000+ is Windows 11.
+    if ($osCaption -like 'Windows 10*' -and [Environment]::OSVersion.Version.Build -ge 22000) { $osCaption = $osCaption -replace 'Windows 10', 'Windows 11' }
+  }
+  Write-Host "OS: $osCaption ($osVersion), $([Environment]::ProcessorCount) CPUs"
+  if ($osCaption -notmatch 'Windows Server 2022|Windows Server 2025|Windows 11') {
     Write-Warning "Untested OS. Supported: Windows Server 2022/2025 and Windows 11 Pro."
+  }
+
+  function Get-TotalRamMb {
+    try { return [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB) } catch { }
+    try {
+      Add-Type -AssemblyName Microsoft.VisualBasic
+      return [int]((New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory / 1MB)
+    } catch { }
+    Write-Warning 'Could not read the installed memory; tuning PostgreSQL for 8 GB.'
+    return 8192
+  }
+
+  function Get-ServiceAccount([string] $Name) {
+    # The registry holds the service's log-on account; no WMI needed.
+    try { return (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction Stop).ObjectName } catch { return $null }
+  }
+
+  function Set-FirewallRule([string] $Name, [int] $Port, [string] $Profiles, [string] $RemoteAddress = 'Any') {
+    # Replaces the inbound rule $Name. NetSecurity cmdlets first; netsh if their WMI provider fails.
+    try {
+      Get-NetFirewallRule -DisplayName $Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+      New-NetFirewallRule -DisplayName $Name -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $Port `
+        -Action Allow -Profile ($Profiles -split ',') -RemoteAddress $RemoteAddress -ErrorAction Stop | Out-Null
+      return
+    } catch { Write-Warning "Windows Firewall cmdlets failed ($($_.Exception.Message)); using netsh." }
+    & netsh.exe advfirewall firewall delete rule name="$Name" | Out-Null
+    & netsh.exe advfirewall firewall add rule name="$Name" dir=in action=allow protocol=TCP localport=$Port profile=$($Profiles.ToLower()) remoteip=$($RemoteAddress.ToLower()) | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "Could not add firewall rule '$Name'. Other PCs may not reach port $Port until you allow it in Windows Defender Firewall."
+    }
   }
 
   function Invoke-Psql([string] $Sql, [string] $Db = 'postgres') {
@@ -117,7 +156,7 @@ try {
   if ($preload -notmatch 'timescaledb') {
     Write-Host 'Preloading TimescaleDB and tuning PostgreSQL for this machine...'
     Invoke-Psql "ALTER SYSTEM SET shared_preload_libraries = 'timescaledb'" | Out-Null
-    $ramMb = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+    $ramMb = Get-TotalRamMb
     $cpus = [Environment]::ProcessorCount
     $settings = [ordered]@{
       'shared_buffers'                     = "$([Math]::Min([int]($ramMb * 0.25), 16384))MB"
@@ -196,7 +235,7 @@ try {
   # The spool must be writable by PostgreSQL's service account, which runs archive_command.
   $spool = Join-Path $dataDir 'wal-spool'
   New-Item -ItemType Directory -Force -Path $spool | Out-Null
-  $pgAccount = (Get-CimInstance Win32_Service -Filter "Name='$($service.Name)'").StartName
+  $pgAccount = Get-ServiceAccount $service.Name
   if (-not $pgAccount) { $pgAccount = 'NT AUTHORITY\NetworkService' }
   & icacls.exe $spool /grant "$($pgAccount):(OI)(CI)M" | Out-Null
   Write-Host "WAL spool $spool (writable by $pgAccount)"
@@ -255,12 +294,18 @@ try {
 
   # 5. Firewall and health check -------------------------------------------------
   $rule = "Ostrich Server (TCP $WebPort)"
-  Get-NetFirewallRule -Group 'Ostrich' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Ostrich Server*' | Remove-NetFirewallRule
-  New-NetFirewallRule -DisplayName $rule -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $WebPort -Action Allow -Profile Domain, Private | Out-Null
+  # Rules for an earlier web port.
+  try {
+    Get-NetFirewallRule -Group 'Ostrich' -ErrorAction SilentlyContinue |
+      Where-Object { $_.DisplayName -like 'Ostrich Server*' -and $_.DisplayName -notlike "$rule*" } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+  } catch { }
+  Set-FirewallRule $rule $WebPort 'Domain,Private'
   # Many site and test machines sit on a network Windows classes as Public: allow the local subnet there.
-  New-NetFirewallRule -DisplayName "$rule, Public network, local subnet" -Group 'Ostrich' -Direction Inbound -Protocol TCP -LocalPort $WebPort `
-    -Action Allow -Profile Public -RemoteAddress LocalSubnet | Out-Null
-  Get-NetConnectionProfile | ForEach-Object { Write-Host "Network '$($_.Name)' ($($_.InterfaceAlias)) is $($_.NetworkCategory)" }
+  Set-FirewallRule "$rule, Public network, local subnet" $WebPort 'Public' 'LocalSubnet'
+  # Information only.
+  try {
+    Get-NetConnectionProfile -ErrorAction Stop | ForEach-Object { Write-Host "Network '$($_.Name)' ($($_.InterfaceAlias)) is $($_.NetworkCategory)" }
+  } catch { Write-Host "(Could not read the network profiles: $($_.Exception.Message). Not needed for setup.)" }
 
   # 5b. Remote SQL clients (Ignition, Power BI, Python on other PCs) ---------------
   if ($PSBoundParameters.ContainsKey('SqlClients')) {
