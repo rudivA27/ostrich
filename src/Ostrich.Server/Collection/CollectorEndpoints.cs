@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json;
 using Ostrich.Core.Protocol;
 using Ostrich.Server.Data;
@@ -93,6 +94,9 @@ public static class CollectorEndpoints
 
         authed.MapPost("/commands/{id:guid}", async (Guid id, HttpContext ctx, CommandBroker broker) =>
         {
+            // A whole-server browse (tens of thousands of values) is larger than Kestrel's 30 MB default.
+            if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+                limit.MaxRequestBodySize = 512L * 1024 * 1024;
             var result = await JsonSerializer.DeserializeAsync<CommandResult>(ctx.Request.Body, CollectorApi.Json);
             if (result is null) return Results.BadRequest();
             result.Id = id;

@@ -252,9 +252,10 @@ public sealed class ConfigRepository(Db db)
 
     /// <summary>
     /// Adds tags found by browsing a source. Tags whose address the source already has are skipped;
-    /// a name already in use gets a numeric suffix.
+    /// a name already in use gets a numeric suffix. All or nothing: one transaction, written in batches
+    /// (<paramref name="progress"/> gets the number written so far).
     /// </summary>
-    public Task<(int Added, int Skipped)> ImportTagsAsync(string actor, int sourceId, IReadOnlyList<Tag> tags)
+    public Task<(int Added, int Skipped)> ImportTagsAsync(string actor, int sourceId, IReadOnlyList<Tag> tags, Action<int>? progress = null)
     {
         foreach (var t in tags) { t.SourceId = sourceId; ValidateTag(t); }
         return db.ChangeAsync(actor, async (c, tx) =>
@@ -262,6 +263,7 @@ public sealed class ConfigRepository(Db db)
             var addresses = (await c.QueryAsync<string>("SELECT source_addr FROM ostrich.tag WHERE source_id=@sourceId", new { sourceId }, tx)).ToHashSet();
             var names = (await c.QueryAsync<string>("SELECT name FROM ostrich.tag", transaction: tx)).ToHashSet(StringComparer.Ordinal);
             int added = 0, skipped = 0;
+            var toAdd = new List<Tag>(tags.Count);
             foreach (var t in tags)
             {
                 if (!addresses.Add(t.SourceAddr)) { skipped++; continue; }
@@ -269,9 +271,11 @@ public sealed class ConfigRepository(Db db)
                 for (var i = 2; names.Contains(name); i++) name = $"{t.Name}_{i}";
                 names.Add(name);
                 t.Name = name;
-                await c.ExecuteAsync($"INSERT INTO ostrich.tag ({TagColumns}) VALUES ({TagValues})", t, tx);
-                added++;
+                toAdd.Add(t);
             }
+            var byName = toAdd.ToDictionary(t => t.Name, StringComparer.Ordinal);
+            await TagBatch.RunAsync(c, tx, TagBatch.Insert + " RETURNING name, tag_id", toAdd,
+                r => { byName[r.GetString(0)].TagId = r.GetInt32(1); added++; }, progress);
             return (added, skipped);
         });
     }

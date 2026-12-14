@@ -26,6 +26,10 @@ public static class OpcUaBrowser
             IncludeSubtypes = true,
             NodeClassMask = (int)(NodeClass.Object | NodeClass.Variable),
             ResultMask = (uint)BrowseResultMask.All,
+            // Ask for references in pages: a folder with tens of thousands of items in one answer exceeds the
+            // message size limit (BadEncodingLimitsExceeded). The Browser fetches the rest with BrowseNext.
+            MaxReferencesReturned = 1000,
+            MaxNodesPerBrowse = 500,
         });
 
         var nodes = new List<(BrowseNode Node, NodeId Id)>();
@@ -73,7 +77,7 @@ public static class OpcUaBrowser
     /// <summary>Reads data type, value, description, engineering units and range of variables (in batches).</summary>
     private static async Task DescribeVariablesAsync(ISession session, List<(BrowseNode Node, NodeId Id)> vars, CancellationToken ct)
     {
-        foreach (var chunk in vars.Chunk(500))
+        foreach (var chunk in vars.Chunk(ChunkSize(session)))
         {
             var read = new ReadValueIdCollection();
             foreach (var (_, id) in chunk)
@@ -137,6 +141,19 @@ public static class OpcUaBrowser
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Variables described per round trip: 500 (4 reads and 2 browse paths each), or fewer when the server
+    /// says it accepts fewer operations per call (servers refuse a larger call with BadTooManyOperations).
+    /// </summary>
+    private static int ChunkSize(ISession session)
+    {
+        var size = 500;
+        var limits = session.OperationLimits;
+        if (limits?.MaxNodesPerRead is > 0 and var r) size = (int)Math.Min(size, r / 4);
+        if (limits?.MaxNodesPerTranslateBrowsePathsToNodeIds is > 0 and var t) size = (int)Math.Min(size, t / 2);
+        return Math.Max(size, 1);
     }
 
     private static BrowsePath Path(NodeId start, QualifiedName name) => new()

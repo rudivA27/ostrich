@@ -118,6 +118,16 @@ public sealed class CollectorCommand
     /// <summary>Node to browse from (null = Objects folder), or nodes to read separated by newlines.</summary>
     public string? NodeId { get; set; }
     public int MaxNodes { get; set; } = 5000;
+
+    /// <summary>Most values one folder listing ("browse") returns; the web page shows them all as rows.</summary>
+    public const int MaxListNodes = 10_000;
+    /// <summary>
+    /// Most values one "browse-tree" returns (select everything below a folder). Well above the largest
+    /// sites (~40,000 tags), so a whole server can be selected in one go.
+    /// </summary>
+    public const int MaxTreeNodes = 200_000;
+    /// <summary>How long a collector may spend on one command: a big tree on a slow server takes minutes.</summary>
+    public static TimeSpan Timeout(string type) => type == "browse-tree" ? TimeSpan.FromMinutes(15) : TimeSpan.FromSeconds(60);
 }
 
 public sealed class CommandResult

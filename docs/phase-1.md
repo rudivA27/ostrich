@@ -32,6 +32,23 @@ web interface, with no data lost when the network or the server is down.
    signal type, **Add**.
 8. **Trend**: pick a tag. Values appear within a few seconds.
 
+### Adding a whole server at once (0.3.4)
+
+**Select everything below this folder** walks the whole tree below the open folder and selects every
+supported value, up to 200,000 (0.3.3 and older stopped at 5,000). Open the top folder (for Ignition
+the tag provider, for WinCC the tags folder) and click it once to select a whole site. Large folders
+are read from the OPC UA server in pages of 1,000 references, so a folder with tens of thousands of
+items no longer exceeds the server's message size. **Add** writes the tags in batches of 1,000 in one
+transaction and shows progress.
+
+Measured on the simulator with 40,322 values (40,000 in one flat folder): selecting took 3.4 s,
+adding 3.4 s, and the collector then monitored all 40,322 tags in 9 subscriptions. On a real server
+the browse takes longer (it depends on the server); the page allows up to 15 minutes.
+
+The folder listing itself shows at most 10,000 rows; bigger folders are still selected in full by
+**Select everything below this folder**. The Tags page **Import CSV** is the other route for bulk
+changes and uses the same batched writes.
+
 ## Connecting to WinCC and Ignition
 
 Both use their built-in OPC UA servers. The collector's certificate must be trusted by the OPC UA

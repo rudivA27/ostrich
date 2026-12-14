@@ -37,11 +37,11 @@ public sealed class CommandService(ServerClient server, SourceManager sources, I
             var src = sources.Find(cmd.SourceId) ?? throw new InvalidOperationException("This collector does not run that data source (is it enabled and assigned to this collector?).");
             var session = src.Session ?? throw new InvalidOperationException($"Not connected to {src.Config.Endpoint}: {src.Status.Error ?? "connecting"}");
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(60));
+            cts.CancelAfter(CollectorCommand.Timeout(cmd.Type));
             result = cmd.Type switch
             {
-                "browse" => await OpcUaBrowser.BrowseAsync(session, cmd.NodeId, recursive: false, Math.Clamp(cmd.MaxNodes, 1, 10_000), cts.Token),
-                "browse-tree" => await OpcUaBrowser.BrowseAsync(session, cmd.NodeId, recursive: true, Math.Clamp(cmd.MaxNodes, 1, 50_000), cts.Token),
+                "browse" => await OpcUaBrowser.BrowseAsync(session, cmd.NodeId, recursive: false, Math.Clamp(cmd.MaxNodes, 1, CollectorCommand.MaxListNodes), cts.Token),
+                "browse-tree" => await OpcUaBrowser.BrowseAsync(session, cmd.NodeId, recursive: true, Math.Clamp(cmd.MaxNodes, 1, CollectorCommand.MaxTreeNodes), cts.Token),
                 _ => throw new InvalidOperationException($"Unknown command {cmd.Type}"),
             };
         }
