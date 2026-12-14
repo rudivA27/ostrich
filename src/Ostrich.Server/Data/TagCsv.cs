@@ -124,17 +124,12 @@ public sealed class TagCsv(Db db)
             {
                 int inserted = 0, updated = 0;
                 var cols = ConfigRepository.TagColumns.Split(", ");
-                var sql = $@"INSERT INTO ostrich.tag ({ConfigRepository.TagColumns}) VALUES ({ConfigRepository.TagValues})
+                var sql = $@"{TagBatch.Insert}
                     ON CONFLICT (name) DO UPDATE SET ({ConfigRepository.TagColumns}) = ROW({string.Join(", ", cols.Select(col => "EXCLUDED." + col))})
                     WHERE ({string.Join(", ", cols.Select(col => "tag." + col))}) IS DISTINCT FROM ({string.Join(", ", cols.Select(col => "EXCLUDED." + col))})
                     RETURNING (xmax = 0)";
-                foreach (var t in tags)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    // Null when the row exists and nothing changed.
-                    var isInsert = await conn.ExecuteScalarAsync<bool?>(sql, t, tx);
-                    if (isInsert == true) inserted++; else if (isInsert == false) updated++;
-                }
+                // No row comes back when the tag exists and nothing changed.
+                await TagBatch.RunAsync(conn, tx, sql, tags, r => { if (r.GetBoolean(0)) inserted++; else updated++; }, ct: ct);
                 return new CsvImportResult(inserted, updated, []);
             }, ct);
         }

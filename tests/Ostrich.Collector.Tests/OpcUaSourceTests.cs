@@ -127,6 +127,43 @@ public sealed class OpcUaSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task SelectsMoreThanFiveThousandValuesInOneTreeBrowse()
+    {
+        // Rudi could only add 5,000 tags at a time: "select everything below this folder" stopped there.
+        var port = FreePort();
+        var sim = Sim(port);
+        sim.Lines = 40;
+        sim.Bulk = 12_000;
+        var (app, _) = await SimServer.StartAsync(sim, _loggers);
+        var src = Source(port);
+        var pipeline = new ValuePipeline();
+        pipeline.Configure(src.Tags);
+        var opc = new OpcUaApp(Collector(), _loggers);
+        var source = new OpcUaSource(src, opc, pipeline, NullLogger.Instance);
+        try
+        {
+            source.Start();
+            await WaitFor(() => source.Status.State == "connected", TimeSpan.FromSeconds(30), $"connect: {source.Status.Error}");
+            var top = await OpcUaBrowser.BrowseAsync(source.Session!, null, false, CollectorCommand.MaxListNodes, CancellationToken.None);
+            var plant = Assert.Single(top.Nodes, n => n.DisplayName == "Plant");
+            var tree = await OpcUaBrowser.BrowseAsync(source.Session!, plant.NodeId, true, CollectorCommand.MaxTreeNodes, CancellationToken.None);
+            Assert.False(tree.Truncated);
+            Assert.Equal(12_000 + 40 * 8 + 2, tree.Nodes.Count);
+            Assert.Equal(12_000, tree.Nodes.Count(n => n.Path.StartsWith("Bulk/") && n.DataType == "Double"));
+            Assert.Contains(tree.Nodes, n => n.Path == "Line40/Tank1/Level" && n.RangeHigh == 100);
+
+            // The result travels to the server as JSON; make sure it stays well under the endpoint's limit.
+            var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(tree, CollectorApi.Json);
+            Assert.True(json.Length < 12_000 * 1024, $"{json.Length:N0} bytes");
+        }
+        finally
+        {
+            await source.StopAsync(null);
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task MarksNoCommunicationAndRecoversAfterServerRestart()
     {
         var port = FreePort();

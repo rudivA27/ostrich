@@ -26,13 +26,13 @@ else if (source is not null)
             @if (i > 0) { <span class="muted">›</span> }
             <button class="link" @onclick="() => GoTo(depth)" disabled="@Busy">@path[i].Name</button>
         }
-        @if (Busy) { <span class="muted"> loading…</span> }
+        @if (Busy) { <span class="muted"> @(busyText ?? "loading…")</span> }
     </div>
     <div class="browse">
         <div>
             <div class="buttons">
                 <button @onclick="SelectHere" disabled="@(Busy || !nodes.Any(Selectable))">Select all values here</button>
-                <button @onclick="SelectTree" disabled="@Busy" title="Every value in this folder and all folders below it (up to 5,000)">Select everything below this folder</button>
+                <button @onclick="SelectTree" disabled="@Busy" title="Every value in this folder and all folders below it (@CollectorCommand.MaxTreeNodes.ToString("N0") at most). Use it on the top folder to select a whole server.">Select everything below this folder</button>
                 <button class="link" @onclick="() => Load(path[^1].NodeId)" disabled="@Busy">Refresh</button>
             </div>
             <table class="grid">
@@ -70,11 +70,11 @@ else if (source is not null)
                     }
                 </tbody>
             </table>
-            @if (truncated) { <p class="hint">Only the first 5,000 values were listed. Select a smaller folder.</p> }
+            @if (truncated) { <p class="hint">This folder has more than @CollectorCommand.MaxListNodes.ToString("N0") items, so only the first ones are listed. "Select everything below this folder" still selects all of them.</p> }
         </div>
         <div>
             <div class="panel tight">
-                <h3 style="margin-top:4px">@selected.Count value(s) selected</h3>
+                <h3 style="margin-top:4px">@selected.Count.ToString("N0") value(s) selected</h3>
                 <label>Name prefix <input @bind="prefix" @bind:event="oninput" placeholder="e.g. L1." /></label>
                 <label>Name from
                     <select @bind="nameStyle">
@@ -91,22 +91,23 @@ else if (source is not null)
                 <label>Sample interval (ms) <input type="number" @bind="sampleMs" min="50" /></label>
                 <label class="check"><input type="checkbox" @bind="useRange" /> Use the server's range and unit as span and unit</label>
                 <div class="form-actions left">
-                    <button class="primary" @onclick="Import" disabled="@(Busy || selected.Count == 0)">Add @selected.Count tag(s)</button>
+                    <button class="primary" @onclick="Import" disabled="@(Busy || selected.Count == 0)">Add @selected.Count.ToString("N0") tag(s)</button>
                     <button class="link" @onclick="() => selected.Clear()" disabled="@(selected.Count == 0)">Clear</button>
                 </div>
+                @if (Busy && busyText is not null) { <p class="hint">@busyText</p> }
                 @if (selected.Count > 0)
                 {
                     <div class="scroll">
                         <table class="grid">
                             <thead><tr><th>Tag name</th><th>Type</th></tr></thead>
                             <tbody>
-                                @foreach (var s in selected.Values.Take(300))
+                                @foreach (var s in selected.Values.Take(PreviewRows))
                                 {
                                     <tr><td class="mono">@TagName(s)</td><td>@TypeOf(s.Node)</td></tr>
                                 }
                             </tbody>
                         </table>
-                        @if (selected.Count > 300) { <p class="hint">… and @(selected.Count - 300) more.</p> }
+                        @if (selected.Count > PreviewRows) { <p class="hint">… and @((selected.Count - PreviewRows).ToString("N0")) more.</p> }
                     </div>
                 }
             </div>
@@ -121,6 +122,8 @@ else if (source is not null)
     private List<(string? NodeId, string Name)> path = [(null, "Objects")];
     private List<BrowseNode> nodes = [];
     private bool truncated, loadedOnce;
+    private string? busyText;
+    private const int PreviewRows = 300;
     private readonly Dictionary<string, (BrowseNode Node, string Path)> selected = [];
     private string prefix = "", nameStyle = "path", analogType = "analog", area = "";
     private int sampleMs = 1000;
@@ -173,17 +176,21 @@ else if (source is not null)
     {
         Error = null;
         Busy = true;
+        busyText = type == "browse-tree" ? "finding every value below this folder; on a large server this can take a few minutes…" : null;
         StateHasChanged();
         try
         {
-            var r = await Broker.SendAsync(source!.CollectorId!.Value, new CollectorCommand { Type = type, SourceId = SourceId, NodeId = nodeId, MaxNodes = 5000 },
-                TimeSpan.FromSeconds(type == "browse" ? 30 : 90));
+            var max = type == "browse-tree" ? CollectorCommand.MaxTreeNodes : CollectorCommand.MaxListNodes;
+            // The page waits a little longer than the collector may take, so the collector's own error comes back.
+            var r = await Broker.SendAsync(source!.CollectorId!.Value, new CollectorCommand { Type = type, SourceId = SourceId, NodeId = nodeId, MaxNodes = max },
+                CollectorCommand.Timeout(type) + TimeSpan.FromSeconds(30));
             if (r.Error is not null) { Error = r.Error; return null; }
             return r;
         }
         finally
         {
             Busy = false;
+            busyText = null;
         }
     }
 
@@ -230,7 +237,8 @@ else if (source is not null)
         {
             if (selected.TryAdd(n.NodeId, (n, Join(CurrentPath, n.Path)))) added++;
         }
-        Message = $"Selected {added:N0} value(s) below {path[^1].Name}." + (r.Truncated ? " The list was cut at 5,000; select smaller folders for the rest." : "");
+        Message = $"Selected {added:N0} value(s) below {path[^1].Name}." +
+                  (r.Truncated ? $" The list stopped at {CollectorCommand.MaxTreeNodes:N0}; select the remaining folders one by one." : "");
     }
 
     private async Task Import()
@@ -258,7 +266,14 @@ else if (source is not null)
             return t;
         }).ToList();
         (int Added, int Skipped) result = default;
-        if (await RunAsync(async () => result = await Config.ImportTagsAsync(Actor, SourceId, tags)))
+        busyText = $"adding {tags.Count:N0} tag(s)…";
+        var ok = await RunAsync(async () => result = await Config.ImportTagsAsync(Actor, SourceId, tags, n =>
+        {
+            busyText = $"adding tags: {n:N0} of {tags.Count:N0}…";
+            _ = InvokeAsync(StateHasChanged);
+        }));
+        busyText = null;
+        if (ok)
         {
             Message = $"Added {result.Added:N0} tag(s)" + (result.Skipped > 0 ? $"; {result.Skipped:N0} were already logged and skipped." : ".") +
                       " The collector starts logging them within a few seconds.";
